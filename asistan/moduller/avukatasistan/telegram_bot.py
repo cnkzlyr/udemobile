@@ -14,6 +14,7 @@ Tek yetkili sohbetten (`TELEGRAM_CHAT_ID`) gelen komutları işler:
 
 import os
 import re
+import threading
 import time
 import requests
 
@@ -22,6 +23,10 @@ from config import CONFIG
 
 _OFFSET = None
 _BASLADI = False
+_DINLEYICI_AKTIF = False
+_DURDUR_OLAYI = threading.Event()
+_KUYRUK = {"uets": False, "denetim": False, "takvim": False}
+_KUYRUK_KILIT = threading.Lock()
 
 
 def _bot_bilgisi():
@@ -142,7 +147,7 @@ def mesaj_isle(metin: str, son_uets: float = 0.0, son_denetim: float = 0.0) -> d
     if "@" in low:
         low = low.split("@", 1)[0]
 
-    if low in ("/start", "/yardim", "/help", "yardım", "yardim"):
+    if low in ("/start", "/yardim", "/help", "/commands", "yardım", "yardim"):
         gonder(
             "⚖️ Avukat Asistanı Bot Komutları:\n\n"
             "/kontrol — Hemen UETS + EYP + TickTick kontrolü yap\n"
@@ -212,3 +217,50 @@ def komutlari_bekle_ve_isle(sure_sn: int = 15, son_uets: float = 0.0, son_deneti
     except Exception:
         time.sleep(min(5, max(1, sure_sn)))
     return eylem
+
+
+def dinleyici_aktif_mi() -> bool:
+    return _DINLEYICI_AKTIF
+
+
+def bekleyen_eylemleri_al() -> dict:
+    with _KUYRUK_KILIT:
+        sonuc = dict(_KUYRUK)
+        for k in _KUYRUK:
+            _KUYRUK[k] = False
+        return sonuc
+
+
+def arka_plan_dinleyici_baslat(durum_fn=None, uyan_olayi=None):
+    """Telegram komutlarını ana döngüyü bloklamadan arka planda anında yanıtlar."""
+    global _DINLEYICI_AKTIF
+    base, _ = _bot_bilgisi()
+    if not base or _DINLEYICI_AKTIF:
+        return None
+    _DURDUR_OLAYI.clear()
+    _DINLEYICI_AKTIF = True
+
+    def _dongu():
+        global _DINLEYICI_AKTIF
+        try:
+            baslangic_hazirla()
+            while not _DURDUR_OLAYI.is_set():
+                su, sd = (durum_fn() if durum_fn else (0.0, 0.0))
+                res = komutlari_bekle_ve_isle(sure_sn=15, son_uets=su, son_denetim=sd)
+                if any(res.values()):
+                    with _KUYRUK_KILIT:
+                        for k, v in res.items():
+                            if v:
+                                _KUYRUK[k] = True
+                    if uyan_olayi is not None:
+                        uyan_olayi.set()
+        finally:
+            _DINLEYICI_AKTIF = False
+
+    t = threading.Thread(target=_dongu, name="telegram-komut-dinleyici", daemon=True)
+    t.start()
+    return t
+
+
+def arka_plan_dinleyici_durdur():
+    _DURDUR_OLAYI.set()

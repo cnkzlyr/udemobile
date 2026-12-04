@@ -16,6 +16,8 @@ class TelegramBotTest(unittest.TestCase):
         with patch.object(telegram_bot, "gonder", side_effect=lambda m: gonderilen.append(m) or True):
             self.assertEqual(telegram_bot.mesaj_isle("/yardim"), {"uets": False, "denetim": False, "takvim": False})
             self.assertIn("/kontrol", gonderilen[-1])
+            self.assertEqual(telegram_bot.mesaj_isle("/commands"), {"uets": False, "denetim": False, "takvim": False})
+            self.assertIn("/durum", gonderilen[-1])
 
             self.assertEqual(telegram_bot.mesaj_isle("/kontrol"), {"uets": True, "denetim": False, "takvim": False})
             self.assertEqual(telegram_bot.mesaj_isle("/denetim"), {"uets": False, "denetim": True, "takvim": False})

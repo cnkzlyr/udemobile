@@ -244,7 +244,10 @@ def prompt_otp_from_telegram(timeout=180):
     while time.time() < deadline:
         elle = _elle_girilen_otp(deadline - timeout - 5)
         if elle:
-            return elle, "Elle girildi (CanEditor paneli)"
+            return elle, "Elle girildi (CanEditor paneli / Telegram)"
+        if _tg_bot and hasattr(_tg_bot, "dinleyici_aktif_mi") and _tg_bot.dinleyici_aktif_mi():
+            time.sleep(1.5)
+            continue
         try:
             params = {"timeout": 10}
             if offset is not None:

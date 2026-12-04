@@ -28,6 +28,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 import traceback
 from datetime import datetime
@@ -268,9 +269,10 @@ def main():
 
     durum = {"driver": None}
     son_uets = son_denetim = 0.0
+    uyan_olayi = threading.Event()
     import baglanti
     import telegram_bot
-    telegram_bot.baslangic_hazirla()
+    telegram_bot.arka_plan_dinleyici_baslat(durum_fn=lambda: (son_uets, son_denetim), uyan_olayi=uyan_olayi)
     kesinti = False
 
     def _ag_sorunu(e):
@@ -338,17 +340,14 @@ def main():
                 continue
             if args.bir_kez:
                 break
-            # Bekleme: Telegram komutlarını anında işler ve 3 dakikada bir UETS oturumunu sıcak tutar
+            # Bekleme: Telegram komutları anında işlenir, izleyici gerekirse hemen uyanır; 3 dk'da bir UETS sıcak tutulur
             hedef = min(son_uets + args.uets_dk * 60 if not args.uets_yok else float("inf"),
                         son_denetim + args.denetim_dk * 60)
-            son_ping = time.time()
             while time.time() < hedef:
                 kalan = max(1, hedef - time.time())
-                eylem = telegram_bot.komutlari_bekle_ve_isle(
-                    sure_sn=int(min(15, kalan)),
-                    son_uets=son_uets,
-                    son_denetim=son_denetim,
-                )
+                uyan_olayi.wait(timeout=min(180, kalan))
+                uyan_olayi.clear()
+                eylem = telegram_bot.bekleyen_eylemleri_al()
                 if eylem.get("uets") or eylem.get("denetim") or eylem.get("takvim"):
                     if eylem.get("uets"):
                         son_uets = 0.0
@@ -357,8 +356,7 @@ def main():
                     if eylem.get("takvim"):
                         durum["son_takvim"] = 0.0
                     break
-                if durum.get("driver") is not None and (time.time() - son_ping) >= 180 and time.time() < hedef:
-                    son_ping = time.time()
+                if durum.get("driver") is not None and time.time() < hedef:
                     try:
                         from uets_downloader import PORTAL
                         durum["driver"].get(f"{PORTAL}/messages/1")
@@ -367,6 +365,7 @@ def main():
     except KeyboardInterrupt:
         print("\n🛑 İzleyici durduruldu.")
     finally:
+        telegram_bot.arka_plan_dinleyici_durdur()
         if durum.get("driver") is not None:
             try:
                 durum["driver"].quit()
