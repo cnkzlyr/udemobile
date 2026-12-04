@@ -287,8 +287,6 @@ def gercek_ek_var(task, barcode=None):
     if "![file]" in ((task or {}).get("content") or ""):
         return True
     st = get_barcode_state(barcode) if barcode else None
-    if (st or {}).get("ek_gorevi"):
-        return True   # ekler bu görevin altındaki "📎 EYP ekleri" alt görevinde
     try:
         return time.time() - float((st or {}).get("ek_gonderildi") or 0) < 24 * 3600
     except (TypeError, ValueError):
@@ -1330,8 +1328,7 @@ def _zenginlestir_tebligat_gorevi(task, tebligat, project_id, parent_id, tags, t
             has_real_attachment = True
         elif not has_real_attachment:
             print(f"   📎 Eksik EYP Eki Tamamlanıyor! Ekler doğrudan göreve yükleniyor ({court} - {esas_no})...")
-            list_tag = f" ~{list_name}" if list_name and list_name != "Inbox" else ""
-            ek_konu = f"📎 EYP ekleri - {court} - {esas_no} Esas{list_tag}"
+            ek_konu = f"📎 EYP ekleri - {court} - {esas_no} Esas"
             ek_govde = ek_kimlik + "\n"
             known_ids = {t["id"] for t in tum_aktif_gorevler(force=True)}
             sent = send_task_via_email(ek_konu, ek_govde, extracted_paths)
@@ -1880,6 +1877,28 @@ def clean_and_merge_duplicates():
             print(f"   🧹 Ek alt görevi temizlendi, dosyalar doğrudan asıl göreve taşındı: {(hedef.get('title') or '')[:60]}")
             if ek_g in all_tasks:
                 all_tasks.remove(ek_g)
+        elif "![file]" not in (ek_g.get("content") or ""):
+            # Eski sürümlerden kalmış boş (dosyasız) EK alt görevi: 10 dk'dan eskiyse çöplüğü temizle
+            c_ts = ek_g.get("createdTime") or ""
+            eski_mi = True
+            if c_ts:
+                try:
+                    dt_c = datetime.strptime(c_ts[:19], "%Y-%m-%dT%H:%M:%S")
+                    eski_mi = (datetime.utcnow() - dt_c).total_seconds() > 600
+                except Exception:
+                    pass
+            if eski_mi:
+                try:
+                    ek_pid = ek_g.get("projectId") or ek_g.get("_pid")
+                    requests.delete(f"{CONFIG['TICKTICK_API_BASE']}/project/{ek_pid}/task/{ek_g['id']}",
+                                    headers=get_ticktick_headers(), timeout=8)
+                    if ek_b:
+                        update_barcode_state(ek_b, (hedef or {}).get("id", ""), has_eyp=False, project_id=(hedef or {}).get("projectId"), ek_gonderildi=0, ek_gorevi="")
+                    print(f"   🗑️ Boş eski ek alt görevi silindi (ekler tekrar yüklenecek): {ek_t[:55]}")
+                    if ek_g in all_tasks:
+                        all_tasks.remove(ek_g)
+                except Exception:
+                    pass
 
     groups = {}
     for t in all_tasks:
