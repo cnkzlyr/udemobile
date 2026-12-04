@@ -103,6 +103,7 @@ def parse_eyp_file(eyp_path, extract_files=True):
     konu_raw = ""
     creation_date = None
     parties = []
+    seen_parties = set()
     documents = []
     extracted_paths = []
     
@@ -142,7 +143,10 @@ def parse_eyp_file(eyp_path, extract_files=True):
                             adi = (t_node.findtext("tarafadi") or "").strip()
                             rol = (t_node.findtext("tarafrolu") or "").strip()
                             if adi:
-                                parties.append({"adi": adi, "rol": rol})
+                                pk = (rol.casefold(), " ".join(adi.split()).casefold())
+                                if pk not in seen_parties:
+                                    seen_parties.add(pk)
+                                    parties.append({"adi": " ".join(adi.split()), "rol": rol})
                     except Exception:
                         pass
                         

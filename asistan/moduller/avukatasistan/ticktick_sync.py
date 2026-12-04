@@ -1014,6 +1014,127 @@ def _icerik_bolum_ekle(icerik, baslik_onek, blok):
     return icerik.rstrip() + "\n\n" + blok.strip() + "\n"
 
 
+def _format_taraflar_blok(parties):
+    """Tekrarlayan taraf/vekil/bilirkişi satırlarını tekilleştirip kompakt özet bloğu üretir."""
+    if not parties:
+        return ""
+    gorulen = set()
+    ana_roller = {}      # rol -> [adlar]
+    vekiller = []
+    diger_sayac = {}     # rol -> count
+    vekil_key = set()
+    for p in parties:
+        adi = re.sub(r"\s+", " ", str(p.get("adi") or "").replace("\\", "")).strip()
+        rol = re.sub(r"\s+", " ", str(p.get("rol") or "").replace("\\", "")).strip()
+        if not adi:
+            continue
+        k = (rol.casefold(), adi.casefold())
+        if k in gorulen:
+            continue
+        gorulen.add(k)
+        r_low = rol.lower()
+        if "vekil" in r_low or "müdafi" in r_low or "mudafi" in r_low:
+            if adi.casefold() not in vekil_key:
+                vekil_key.add(adi.casefold())
+                vekiller.append(adi)
+        elif any(x in r_low for x in ("bilirkişi", "bilirkisi", "tanık", "tanik", "tercüman", "tercuman")):
+            lbl = "Bilirkişi" if "bilir" in r_low else ("Tanık" if "tan" in r_low else rol or "Diğer")
+            diger_sayac[lbl] = diger_sayac.get(lbl, 0) + 1
+        else:
+            r_goster = rol or "Taraf"
+            ana_roller.setdefault(r_goster, [])
+            if adi not in ana_roller[r_goster]:
+                ana_roller[r_goster].append(adi)
+
+    satirlar = ["👥 **TARAFLAR:**"]
+    for rol, adlar in ana_roller.items():
+        if len(adlar) <= 5:
+            satirlar.append(f"- **{rol}:** {', '.join(adlar)}")
+        else:
+            satirlar.append(f"- **{rol} ({len(adlar)}):** {', '.join(adlar[:4])} (+{len(adlar) - 4})")
+    if vekiller:
+        if len(vekiller) <= 6:
+            satirlar.append(f"- **Vekil:** {', '.join(vekiller)}")
+        else:
+            satirlar.append(f"- **Vekil ({len(vekiller)}):** {', '.join(vekiller[:5])} (+{len(vekiller) - 5})")
+    if diger_sayac:
+        ozet = ", ".join(f"{n} {lbl}" for lbl, n in diger_sayac.items())
+        satirlar.append(f"- **Diğer:** {ozet}")
+    return "\n".join(satirlar) if len(satirlar) > 1 else ""
+
+
+def _tebligat_icerigini_temizle(icerik):
+    """
+    Görev notundaki bozuk/tekrarlı bölümleri (tekrarlanan Vekil/Bilirkişi satırları,
+    tekrarlanan Notion linkleri, eki zaten yüklenmişken kalan 'EYP ekleri henüz indirilmedi'
+    uyarısı, tekrarlı ![file] satırları) kullanıcının kendi notlarına dokunmadan temizler.
+    """
+    if not icerik:
+        return icerik
+
+    yeni = icerik
+    ek_var = "![file]" in yeni
+
+    # 1. Ekler zaten geldiyse eski "henüz indirilmedi" uyarısını sil
+    if ek_var:
+        yeni = re.sub(
+            r"\n*⚠️\s*\\?\*?\\?\*?NOT:?\\?\*?\\?\*?\s*EYP ekleri henüz indirilmedi\.[^\n]*\n*",
+            "\n\n",
+            yeni,
+            flags=re.IGNORECASE,
+        )
+
+    # 2. Tekrarlı TARAFLAR: bloğunu kompakt hale getir
+    m_taraf = re.search(
+        r"(?:👥\s*)?\\?\*?\\?\*?TARAFLAR:?\\?\*?\\?\*?\s*\n((?:[ \t]*[-•*][^\n]+\n?)+)",
+        yeni,
+    )
+    if m_taraf:
+        blok_satirlari = m_taraf.group(1).splitlines()
+        okunan_taraflar = []
+        for ln in blok_satirlari:
+            temiz_ln = ln.replace("\\", "").strip()
+            m_kv = re.match(r"^[-•*]\s*\*?\*?([^:*]+?):\*?\*?\s*(.+)$", temiz_ln)
+            if not m_kv:
+                continue
+            r_raw, a_raw = m_kv.group(1).strip(), m_kv.group(2).strip()
+            if r_raw.lower().startswith("diğer"):
+                okunan_taraflar.append({"rol": "Diğer", "adi": a_raw})
+                continue
+            # Zaten kompaktlaştırılmış virgüllü listeyi (ör. "CAN KIZILYAR, HALİL ÖZYOLCU") tekil parçalara ayır
+            if "," in a_raw and not re.search(r"(?:LTD|A\.Ş|ŞTİ|SANAYİ|TİCARET|ANONİM|LİMİTED)", a_raw, re.I):
+                for parca in a_raw.split(","):
+                    p_str = re.sub(r"\s*\(\+\d+\)$", "", parca).strip()
+                    if p_str:
+                        okunan_taraflar.append({"rol": r_raw.split("(")[0].strip(), "adi": p_str})
+            else:
+                okunan_taraflar.append({"rol": r_raw.split("(")[0].strip(), "adi": a_raw})
+        if okunan_taraflar:
+            kompakt = _format_taraflar_blok(okunan_taraflar)
+            if kompakt:
+                yeni = yeni[:m_taraf.start()] + kompakt + "\n" + yeni[m_taraf.end():].lstrip("\n")
+
+    # 3. Tekrarlı Notion Dosyası ve tekrarlı ![file](...) satırlarını tekilleştir
+    gorulen_notion = set()
+    gorulen_file = set()
+    temiz_satirlar = []
+    for ln in yeni.splitlines():
+        s_ln = ln.strip()
+        if "Notion Dosyası:" in s_ln and "notion." in s_ln.lower():
+            if s_ln in gorulen_notion:
+                continue
+            gorulen_notion.add(s_ln)
+        elif s_ln.startswith("![file]("):
+            if s_ln in gorulen_file:
+                continue
+            gorulen_file.add(s_ln)
+        temiz_satirlar.append(ln)
+
+    sonuc = "\n".join(temiz_satirlar)
+    sonuc = re.sub(r"\n{3,}", "\n\n", sonuc).strip() + "\n"
+    return sonuc
+
+
 def _ekleri_ana_goreve_tasi(ana_gorev, ek_gorev, barcode=None):
     """
     E-postayla geçici açılan EK görevin içindeki `![file](...)` bağlantılarının
@@ -1037,8 +1158,9 @@ def _ekleri_ana_goreve_tasi(ana_gorev, ek_gorev, barcode=None):
     guncel_ana = gorev_getir(ana_pid, ana_id) or ana_gorev
     mevcut_icerik = guncel_ana.get("content") or ""
     eklenecek = [d for d in dosya_baglari if d not in mevcut_icerik]
-    if eklenecek:
-        yeni_icerik = mevcut_icerik.rstrip() + ("\n\n" if mevcut_icerik.strip() else "") + "\n".join(eklenecek) + "\n"
+    if eklenecek or "EYP ekleri henüz indirilmedi" in mevcut_icerik:
+        ham = mevcut_icerik.rstrip() + ("\n\n" if mevcut_icerik.strip() and eklenecek else "") + ("\n".join(eklenecek) + "\n" if eklenecek else "")
+        yeni_icerik = _tebligat_icerigini_temizle(ham)
         update_task_details(ana_id, ana_pid, None, content=yeni_icerik)
         dogrulanan = gorev_getir(ana_pid, ana_id) or {}
         if "![file]" not in (dogrulanan.get("content") or yeni_icerik):
@@ -1115,22 +1237,10 @@ def _zenginlestir_tebligat_gorevi(task, tebligat, project_id, parent_id, tags, t
         satirlar = yeni_icerik.splitlines()
         satirlar.insert(1 if satirlar else 0, f"🔗 **Notion Dosyası:** {notion_url}")
         yeni_icerik = "\n".join(satirlar)
-    # Tekrarlanan Notion Dosyası satırlarını tekile indir
-    _gorulen_notion = set()
-    _temiz_satir = []
-    for _ln in yeni_icerik.splitlines():
-        if "Notion Dosyası:" in _ln and "notion." in _ln.lower():
-            _k = _ln.strip()
-            if _k in _gorulen_notion:
-                continue
-            _gorulen_notion.add(_k)
-        _temiz_satir.append(_ln)
-    yeni_icerik = "\n".join(_temiz_satir)
     if parties and "TARAFLAR:" not in yeni_icerik:
-        taraf_blok = "👥 **TARAFLAR:**\n" + "\n".join(
-            f"- **{p.get('rol', '')}:** {p.get('adi', '')}" for p in parties if p.get("adi")
-        )
+        taraf_blok = _format_taraflar_blok(parties)
         yeni_icerik = _icerik_bolum_ekle(yeni_icerik, "TARAFLAR:", taraf_blok)
+    yeni_icerik = _tebligat_icerigini_temizle(yeni_icerik)
     if documents and "EKLİ EVRAKLAR" not in yeni_icerik:
         evrak_satirlari = ["📑 **EKLİ EVRAKLAR (EYP Paketi):**"]
         for doc in documents:
@@ -1323,10 +1433,9 @@ def create_or_update_uets_subtask(tebligat, project_id, parent_id, client_tag=""
     content += f"- **14 Günlük Süre Sonu:** {deadlines['d14_str']} (17:00)\n\n"
 
     if parties:
-        content += "👥 **TARAFLAR:**\n"
-        for p in parties:
-            content += f"- **{p['rol']}:** {p['adi']}\n"
-        content += "\n"
+        taraf_blok = _format_taraflar_blok(parties)
+        if taraf_blok:
+            content += taraf_blok + "\n\n"
 
     if documents:
         content += "📑 **EKLİ EVRAKLAR (EYP Paketi):**\n"
@@ -1760,13 +1869,14 @@ def clean_and_merge_duplicates():
         gb = gk.get("barkod") or extract_barcode_from_text(g.get("content") or "") or extract_barcode_from_text(g.get("title") or "")
         if gb and gb not in by_bar_teb:
             by_bar_teb[gb] = g
-    for ek_g in list(all_tasks):
+    for ek_g in list(all_tasks + kapali_liste):
         ek_k = kimlik.oku(ek_g.get("content") or "")
-        if not (ek_k.get("tur") == "EK" or (ek_g.get("title") or "").startswith("📎 EYP ekleri")):
+        ek_t = (ek_g.get("title") or "").strip()
+        if not (ek_k.get("tur") == "EK" or "EYP ekleri" in ek_t):
             continue
         ek_b = ek_k.get("barkod") or extract_barcode_from_text(ek_g.get("content") or "")
         hedef = by_id_tum.get(ek_g.get("parentId")) or (by_bar_teb.get(ek_b) if ek_b else None)
-        if hedef and _ekleri_ana_goreve_tasi(hedef, ek_g, barcode=ek_b):
+        if hedef and hedef.get("id") != ek_g.get("id") and _ekleri_ana_goreve_tasi(hedef, ek_g, barcode=ek_b):
             print(f"   🧹 Ek alt görevi temizlendi, dosyalar doğrudan asıl göreve taşındı: {(hedef.get('title') or '')[:60]}")
             if ek_g in all_tasks:
                 all_tasks.remove(ek_g)
@@ -2223,6 +2333,25 @@ def audit_and_heal_all_tasks():
                     if not d_due.startswith(f"{date_part}T{exact_time}:00"):
                         update_task_details(t["id"], pid, parent_id, start_iso=fixed_hearing_iso, due_iso=fixed_hearing_iso)
                 
+            # 3.b İçerik Düzeni (Tekrarlı TARAFLAR / Notion satırları ve eki gelmiş görevdeki bayat EYP uyarısı)
+            if is_tebligat and content:
+                temiz_content = _tebligat_icerigini_temizle(content)
+                if temiz_content != content:
+                    update_task_details(t["id"], pid, parent_id, content=temiz_content)
+                    content = temiz_content
+
+    # Kapalı/Yapılmayacak görevlerdeki dağınık TARAFLAR / bayat uyarıları da temizle (durumları korunur)
+    try:
+        for ct in get_completed_tasks_live() or []:
+            c_txt = ct.get("content") or ""
+            if "TEBLİGAT" not in c_txt and "TARAFLAR:" not in c_txt:
+                continue
+            temiz_c = _tebligat_icerigini_temizle(c_txt)
+            if temiz_c != c_txt and ct.get("id") and ct.get("projectId"):
+                update_task_details(ct["id"], ct["projectId"], None, content=temiz_c)
+    except Exception:
+        pass
+
     # 3. Mükerrer Temizliği (Aktif ve Tamamlanmış)
     merged_cnt, deleted_cnt = clean_and_merge_duplicates()
     completed_deleted = clean_completed_duplicates()

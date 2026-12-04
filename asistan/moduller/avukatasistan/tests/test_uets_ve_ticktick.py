@@ -324,6 +324,31 @@ class ZenginlestirmeVeCorsTest(unittest.TestCase):
             ticktick_sync.gorev_getir = eski_getir
             ticktick_sync.tum_aktif_gorevler = eski_aktif
 
+    def test_taraf_tekrari_ve_bayat_eyp_uyarisi_temizlenir(self):
+        import ticktick_sync
+        bozuk = (
+            "🔖 KİMLİK · TEBLİGAT · Mahkeme: Konya 1. İş Mahkemesi · Esas: 2022/812\n"
+            "🔗 **Notion Dosyası:** https://app.notion.com/p/test\n"
+            "🔗 **Notion Dosyası:** https://app.notion.com/p/test\n\n"
+            "👥 **TARAFLAR:**\n"
+            "- **Vekil:** CAN KIZILYAR\n"
+            "- **Vekil:** CAN KIZILYAR\n"
+            "- **Vekil:** CAN KIZILYAR\n"
+            "- **Vekil:** HALİL ÖZYOLCU\n"
+            "- **BilirKişi:** ADEM DEMİRBAZ\n"
+            "- **BilirKişi:** EYÜP KAMACI\n"
+            "- **DAVACI:** ADEM TAŞDEMİR\n"
+            "- **DAVALI:** ARKON LTD\n\n"
+            "⚠️ **NOT:** EYP ekleri henüz indirilmedi. UETS'den indirildiğinde ekler otomatik yüklenecektir.\n\n"
+            "![file](abc123/ustyazi.pdf)\n"
+        )
+        temiz = ticktick_sync._tebligat_icerigini_temizle(bozuk)
+        self.assertEqual(temiz.count("CAN KIZILYAR"), 1)
+        self.assertEqual(temiz.count("Notion Dosyası:"), 1)
+        self.assertNotIn("EYP ekleri henüz indirilmedi", temiz)
+        self.assertIn("**Diğer:** 2 Bilirkişi", temiz)
+        self.assertIn("![file](abc123/ustyazi.pdf)", temiz)
+
 
 if __name__ == "__main__":
     unittest.main()
