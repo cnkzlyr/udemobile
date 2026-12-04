@@ -11,6 +11,7 @@ import json
 from pathlib import Path
 import os
 import sys
+import shutil
 import time
 import glob
 import re
@@ -112,6 +113,7 @@ def find_latest_otp_code(since_msg_id=0, wait_seconds=3, poll_timeout=90):
     UETS Doğrulama Kodunu canlı olarak Gmail IMAP üzerinden yakalar;
     bulamazsa İndirilenler klasöründeki yeni .eml dosyalarını kontrol eder.
     """
+    import gmail_otp
     if wait_seconds > 0:
         print(f"⏳ Kodun Gmail'e ulaşması için {wait_seconds} sn bekleniyor...")
         time.sleep(wait_seconds)
@@ -125,15 +127,18 @@ def find_latest_otp_code(since_msg_id=0, wait_seconds=3, poll_timeout=90):
         elle = _elle_girilen_otp(start_t - 5)
         if elle:
             return elle, "Elle girildi (CanEditor paneli)"
-        res = fetch_otp_from_gmail(since_msg_id=since_msg_id, max_age_seconds=240) if gmail_var else None
-        if res:
-            try:
-                import gmail_otp
-                gmail_otp.kullanildi_isaretle(res[0])
-            except Exception:
-                pass
-            print(f"✅ UETS kodu bulundu: {res[1]}")
-            return res
+        if gmail_var:
+            res = fetch_otp_from_gmail(since_msg_id=since_msg_id, max_age_seconds=240)
+            if res:
+                try:
+                    gmail_otp.kullanildi_isaretle(res[0])
+                except Exception:
+                    pass
+                print(f"✅ UETS kodu bulundu: {res[1]}")
+                return res
+            if gmail_otp.SON_DURUM.get("auth_hata"):
+                print("⚠️ Gmail IMAP kimlik doğrulaması başarısız; otomatik Gmail beklemesi durduruldu.")
+                break
         time.sleep(2.5)
 
     # İkincil kontrol: İndirilenler klasörüne düşen yeni .eml dosyaları
@@ -163,6 +168,102 @@ def find_latest_otp_code(since_msg_id=0, wait_seconds=3, poll_timeout=90):
             except Exception:
                 pass
 
+    return None
+
+
+def prompt_otp_from_stdin():
+    """
+    Etkileşimli terminalde (TTY) çalışıyorsa kullanıcıya SMS/e-posta OTP kodunu sorar.
+    CanEditor gömülü modunda veya arka plan daemon/cron çalışmasında otomatik atlanır.
+    """
+    if os.environ.get("CANASISTAN_GORUNMEZ"):
+        return None
+    if not (sys.stdin and sys.stdin.isatty()):
+        return None
+    try:
+        print("\n🔑 Otomatik OTP alınamadı. Telefonunuza/e-postanıza gelen UETS doğrulama kodunu yazıp Enter'a basın (boş bırakırsanız Telegram'dan istenir):")
+        raw = input("   📲 UETS OTP Kodu: ").strip()
+        code = re.sub(r"\D", "", raw)
+        if 4 <= len(code) <= 8:
+            return code, "Kullanıcı Girişi (Terminal)"
+    except (EOFError, KeyboardInterrupt):
+        pass
+    except Exception as e:
+        print(f"   ⚠️ Terminal OTP okuma hatası: {e}")
+    return None
+
+
+def prompt_otp_from_telegram(timeout=180):
+    """
+    Arka planda/Plesk'te terminal yoksa sahibinin Telegram sohbetine mesaj atıp
+    gelen 4-8 haneli OTP yanıtını bekler.
+    """
+    token = (CONFIG.get("TELEGRAM_BOT_TOKEN") or "").strip()
+    chat_id = str(CONFIG.get("TELEGRAM_CHAT_ID") or "").strip()
+    if not token or not chat_id:
+        return None
+
+    base = f"https://api.telegram.org/bot{token}"
+    offset = None
+    try:
+        r0 = requests.get(f"{base}/getUpdates", params={"timeout": 0}, timeout=8)
+        if r0.status_code == 200:
+            res0 = r0.json().get("result") or []
+            if res0:
+                offset = res0[-1]["update_id"] + 1
+    except Exception:
+        pass
+
+    try:
+        requests.post(
+            f"{base}/sendMessage",
+            json={
+                "chat_id": chat_id,
+                "text": (
+                    "🔐 *UETS Doğrulama Kodu (OTP) Gerekli*\n\n"
+                    "Telefonunuza SMS ile gelen 6 haneli UETS kodunu bu sohbete yanıt olarak yazın "
+                    f"({timeout} sn bekleniyor)."
+                ),
+                "parse_mode": "Markdown",
+            },
+            timeout=10,
+        )
+        print(f"📲 Telegram'dan OTP istendi ({timeout} sn bekleniyor)...")
+    except Exception as e:
+        print(f"   ⚠️ Telegram OTP isteği gönderilemedi: {e}")
+        return None
+
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        elle = _elle_girilen_otp(deadline - timeout - 5)
+        if elle:
+            return elle, "Elle girildi (CanEditor paneli)"
+        try:
+            params = {"timeout": 10}
+            if offset is not None:
+                params["offset"] = offset
+            resp = requests.get(f"{base}/getUpdates", params=params, timeout=15)
+            if resp.status_code == 200:
+                for upd in resp.json().get("result") or []:
+                    offset = upd["update_id"] + 1
+                    msg = upd.get("message") or {}
+                    if str((msg.get("chat") or {}).get("id", "")) != chat_id:
+                        continue
+                    txt = (msg.get("text") or "").strip()
+                    m = re.search(r"\b(\d{4,8})\b", txt)
+                    if m:
+                        kod = m.group(1)
+                        try:
+                            requests.post(
+                                f"{base}/sendMessage",
+                                json={"chat_id": chat_id, "text": "✅ OTP kodu alındı, UETS'ye giriliyor..."},
+                                timeout=6,
+                            )
+                        except Exception:
+                            pass
+                        return kod, "Telegram Yanıtı"
+        except Exception:
+            time.sleep(3)
     return None
 
 def setup_driver(headless=False, user_data_dir=None):
@@ -214,22 +315,61 @@ def setup_driver(headless=False, user_data_dir=None):
     chrome_options.add_argument("--disable-dev-shm-usage")
     chrome_options.add_argument("--disable-gpu")
     chrome_options.add_argument("--window-size=1600,1000")
+    chrome_options.add_argument("--lang=tr-TR")
     chrome_options.add_argument("--disable-blink-features=AutomationControlled")
     chrome_options.add_argument("--disable-features=InsecureDownloadWarnings")
+    if headless:
+        chrome_options.add_argument(
+            "--user-agent=Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        )
 
-    termux_chromium = os.environ.get("UETS_CHROME_BIN", "/data/data/com.termux/files/usr/bin/chromium-browser")
-    termux_driver = os.environ.get("UETS_CHROMEDRIVER", "/data/data/com.termux/files/usr/bin/chromedriver")
+    chrome_bin = os.environ.get("UETS_CHROME_BIN", "").strip()
+    if not chrome_bin:
+        for cand in (
+            "/data/data/com.termux/files/usr/bin/chromium-browser",
+            shutil.which("chromium-browser"),
+            shutil.which("chromium"),
+            shutil.which("google-chrome"),
+            "/usr/bin/google-chrome",
+            "/usr/bin/chromium",
+            "/usr/bin/chromium-browser",
+        ):
+            if cand and os.path.exists(cand):
+                chrome_bin = cand
+                break
+
+    driver_bin = os.environ.get("UETS_CHROMEDRIVER", "").strip()
+    if not driver_bin:
+        for cand in (
+            "/data/data/com.termux/files/usr/bin/chromedriver",
+            shutil.which("chromedriver"),
+            "/usr/bin/chromedriver",
+            "/usr/local/bin/chromedriver",
+        ):
+            if cand and os.path.exists(cand):
+                driver_bin = cand
+                break
 
     service = None
-    if os.path.exists(termux_chromium):
-        chrome_options.binary_location = termux_chromium
-    if os.path.exists(termux_driver):
-        service = Service(executable_path=termux_driver)
+    if chrome_bin and os.path.exists(chrome_bin):
+        chrome_options.binary_location = chrome_bin
+    if driver_bin and os.path.exists(driver_bin):
+        service = Service(executable_path=driver_bin)
 
     if service:
         driver = webdriver.Chrome(service=service, options=chrome_options)
     else:
         driver = webdriver.Chrome(options=chrome_options)
+
+    # Headless modda navigator.webdriver izini gizle
+    try:
+        driver.execute_cdp_cmd(
+            "Page.addScriptToEvaluateOnNewDocument",
+            {"source": "Object.defineProperty(navigator, 'webdriver', {get: () => undefined});"},
+        )
+    except Exception:
+        pass
 
     # Browser ve Page seviyesinde CDP indirme izni
     for cmd in ["Browser.setDownloadBehavior", "Page.setDownloadBehavior"]:
@@ -342,11 +482,16 @@ def eyp_barkod_dizini(eyp_yollari, parse_eyp_file):
 def check_missing_tebligatlar_in_ticktick(csv_items, limit=None):
     """
     İndirilen CSV'deki tebligatları TickTick (aktif, tamamlanmış, yapılmayacak) ile karşılaştırır.
-    Yalnızca TickTick'te bulunmayan veya eki eksik olan tebligatları (row_idx, item) listesi olarak döndürür.
+    Yalnızca TickTick'te bulunmayan veya EYP/üstyazı/etiket eksiği olan tebligatları (row_idx, item) listesi olarak döndürür.
     """
-    from ticktick_sync import find_existing_tebligat_in_completed, find_existing_tebligat_in_active
+    from ticktick_sync import (
+        find_existing_tebligat_closed,
+        find_existing_tebligat_in_active,
+        gercek_ek_var,
+        get_completed_tasks_live,
+        get_project_tasks_live,
+    )
     from utils import determine_list
-    from state_manager import get_barcode_state
 
     items_to_check = csv_items[:limit] if (limit and limit > 0) else csv_items
     missing = []
@@ -354,12 +499,13 @@ def check_missing_tebligatlar_in_ticktick(csv_items, limit=None):
     # TOPLU ÖN KONTROL: TickTick listeleri ve durum dosyası BİR KEZ okunur; eskiden her tebligat için durum dosyası
     # yeniden okunuyor ve ayrı bir HTTP isteği atılıyordu (yüzlerce tebligatta dakikalar).
     from state_manager import load_state
-    from ticktick_sync import get_completed_tasks_live, get_project_tasks_live
     durum_barkod = (load_state() or {}).get("barcodes", {}) or {}
     try:
-        tamamlanan_idler = {t.get("id") for t in (get_completed_tasks_live(force_refresh=True) or [])}
+        tamamlanan_list = get_completed_tasks_live(force_refresh=True) or []
     except Exception:
-        tamamlanan_idler = set()
+        tamamlanan_list = []
+    tamamlanan_by_id = {t.get("id"): t for t in tamamlanan_list if t.get("id")}
+    tamamlanan_idler = set(tamamlanan_by_id.keys())
     aktif_idler: dict = {}
     # TickTick düzeni (ticktick_duzen.py) eki/üstyazısı/bilgisi eksik bulduğu tebligatları buraya yazar
     try:
@@ -376,6 +522,19 @@ def check_missing_tebligatlar_in_ticktick(csv_items, limit=None):
                 aktif_idler[pid] = None
         return aktif_idler[pid]
 
+    def _kapali_ek_kontrol(obj, lbl, idx_pos):
+        has_att = gercek_ek_var(obj, barcode)
+        if has_att and str(barcode) in eksik_isaretli:
+            print(f"   🧾 [{idx_pos}/{len(items_to_check)}] {court} [{esas_no}] (Barkod: {barcode}) -> '{lbl}' ama denetimde EKSİK işaretli. Yeniden işlenecek.")
+            missing.append((idx, item))
+            return True
+        if has_att:
+            print(f"   🛡️ [{idx_pos}/{len(items_to_check)}] {court} [{esas_no}] (Barkod: {barcode}) -> TickTick'te '{lbl}' ve EYP eki tam.")
+            return True
+        print(f"   📎 [{idx_pos}/{len(items_to_check)}] {court} [{esas_no}] (Barkod: {barcode}) -> TickTick'te '{lbl}' ama EYP eki eksik! (İndirilip tamamlanacak)")
+        missing.append((idx, item))
+        return True
+
     print(f"\n🔍 [AKILLI KONTROL]: İndirilen CSV'deki {len(items_to_check)} adet tebligat TickTick ile toplu doğrulanıyor...")
     for idx, item in enumerate(items_to_check):
         barcode = item.get("barcode")
@@ -383,20 +542,22 @@ def check_missing_tebligatlar_in_ticktick(csv_items, limit=None):
         esas_no = item.get("esas_no", "")
         deadlines = item.get("deadlines")
 
-        # 1. Tamamlanmış veya yapılmayacak mı? (Tarih ve barkod doğrulamalı)
-        comp = find_existing_tebligat_in_completed(barcode, esas_no, court, deadlines=deadlines)
+        # 1. Tamamlanmış veya yapılmayacak mı? (Barkod/tarih doğrulamalı + EYP eki kontrolü)
+        comp = find_existing_tebligat_closed(barcode, esas_no, court, deadlines=deadlines)
         if comp:
             lbl = "Tamamlandı" if comp.get("status") == 2 else "Yapılmayacak"
-            print(f"   🛡️ [{idx+1}/{len(items_to_check)}] {court} [{esas_no}] (Barkod: {barcode}) -> TickTick'te '{lbl}'.")
+            _kapali_ek_kontrol(comp, lbl, idx + 1)
             continue
 
-        # 2. State cache kontrolü (bellekteki toplu verilerle; tek tek HTTP yalnızca hiçbir listede görünmeyen görev için)
+        # 2. State cache kontrolü (kapalıysa bile EYP eki eksikse zenginleştirme için kuyruğa al)
         b_state = durum_barkod.get(str(barcode)) if barcode else {}
         if b_state and b_state.get("task_id"):
             tid = b_state["task_id"]
             pid = b_state.get("project_id", "inbox")
             if tid in tamamlanan_idler:
-                print(f"   🛡️ [{idx+1}/{len(items_to_check)}] {court} [{esas_no}] (Barkod: {barcode}) -> TickTick'te tamamlanmış (Cache).")
+                t_cache = tamamlanan_by_id.get(tid) or {"id": tid, "status": 2}
+                lbl = "Tamamlandı" if t_cache.get("status") == 2 else "Yapılmayacak"
+                _kapali_ek_kontrol(t_cache, f"{lbl} (Cache)", idx + 1)
                 continue
             aktifler = _aktif(pid)
             bilinen = aktifler is not None and tid in aktifler
@@ -407,7 +568,7 @@ def check_missing_tebligatlar_in_ticktick(csv_items, limit=None):
                     t_obj = r.json()
                     if t_obj.get("status", 0) != 0:
                         lbl = "Tamamlandı" if t_obj.get("status") == 2 else "Yapılmayacak"
-                        print(f"   🛡️ [{idx+1}/{len(items_to_check)}] {court} [{esas_no}] (Barkod: {barcode}) -> TickTick'te '{lbl}' (Cache).")
+                        _kapali_ek_kontrol(t_obj, f"{lbl} (Cache)", idx + 1)
                         continue
               except Exception:
                 pass
@@ -417,7 +578,6 @@ def check_missing_tebligatlar_in_ticktick(csv_items, limit=None):
         pid = PROJECT_IDS.get(list_name) or PROJECT_IDS["Inbox"]
         act, _ = find_existing_tebligat_in_active(barcode, esas_no, court, pid, deadlines=deadlines)
         if act:
-            from ticktick_sync import gercek_ek_var
             has_att = gercek_ek_var(act, barcode)
             if has_att and str(barcode) in eksik_isaretli:
                 print(f"   🧾 [{idx+1}/{len(items_to_check)}] {court} [{esas_no}] (Barkod: {barcode}) -> denetimde EKSİK işaretli (üstyazı/bilgi). Yeniden işlenecek.")
@@ -572,15 +732,18 @@ def find_matching_row_with_pagination(driver, b_code, m_esas, max_pages=5):
             time.sleep(1)
             cur_rows = driver.find_elements(By.CSS_SELECTOR, "mat-table mat-row, table.mat-table tbody tr")
 
+        esas_adayi = None
         for r in cur_rows:
             try:
                 row_full = (r.get_attribute("textContent") or "") + " " + (r.get_attribute("innerHTML") or "") + " " + (r.text or "")
                 if b_code and str(b_code) in row_full:
                     return r
-                if m_esas and str(m_esas) in row_full:
-                    return r
+                if m_esas and not esas_adayi and re.search(rf"(?<!\d){re.escape(str(m_esas))}(?!\d)", row_full):
+                    esas_adayi = r
             except Exception:
                 pass
+        if esas_adayi:
+            return esas_adayi
 
         # Sonraki sayfa butonuna bak
         next_btns = driver.find_elements(By.CSS_SELECTOR, "button.mat-paginator-navigation-next, button[aria-label*='Next'], button[aria-label*='Sonraki']")
@@ -645,6 +808,8 @@ def login_and_download(headless=False, count=None, auto_sync=True, external_driv
             login_deadline = time.time() + 180
             credentials_submitted = False
             otp_entered = False
+            otp_submitted_at = 0.0
+            otp_attempts = 0
             baseline_msg_id = 0
 
             uets_tckn = CONFIG.get("UETS_TCKN", "")
@@ -693,11 +858,19 @@ def login_and_download(headless=False, count=None, auto_sync=True, external_driv
                             print(f"⚠️ Bilgiler girilirken hata oluştu: {cred_err}")
 
                 # 1.B: SMS / E-posta Doğrulama Kodu (OTP) Ekranı kontrolü
+                if otp_entered and otp_attempts < 2 and (time.time() - otp_submitted_at > 15):
+                    print("   ⚠️ OTP henüz giriş yapmadı; tekrar deneniyor...")
+                    otp_entered = False
+
                 if sms_blocks and not otp_entered:
                     print("\n📬 Doğrulama kodu (OTP) ekranı algılandı!")
                     tani.adim(driver, "otp-ekrani")
                     print("⏳ UETS güvenlik kodu e-postadan (Gmail) alınıyor...")
-                    otp_info = find_latest_otp_code(since_msg_id=baseline_msg_id, wait_seconds=3, poll_timeout=90)
+                    otp_info = find_latest_otp_code(since_msg_id=baseline_msg_id, wait_seconds=3, poll_timeout=20)
+                    if not otp_info:
+                        otp_info = prompt_otp_from_stdin()
+                    if not otp_info:
+                        otp_info = prompt_otp_from_telegram(timeout=180)
                     if otp_info:
                         code, source = otp_info
                         tani.gizle(code)
@@ -706,20 +879,23 @@ def login_and_download(headless=False, count=None, auto_sync=True, external_driv
                             c_inputs = sms_blocks[0].find_elements(By.TAG_NAME, "input")
                             if not c_inputs:
                                 c_inputs = driver.find_elements(By.CSS_SELECTOR, "m-sms-code input, .mat-input-element")
-                        
+
                             if c_inputs:
                                 c_inputs[0].clear()
                                 c_inputs[0].send_keys(code)
                                 time.sleep(1)
-                            
+
                                 devam_btns = sms_blocks[0].find_elements(By.CSS_SELECTOR, "button.btn-brand, button.btn-primary")
                                 if not devam_btns:
                                     devam_btns = driver.find_elements(By.XPATH, "//m-sms-code//button[contains(., 'Devam')] | //button[contains(., 'Devam')]")
-                            
+
                                 if devam_btns:
                                     driver.execute_script("arguments[0].click();", devam_btns[0])
                                     print("✅ 'Devam' butonuna tıklandı, portala giriliyor...")
                                     otp_entered = True
+                                    otp_attempts += 1
+                                    otp_submitted_at = time.time()
+                                    login_deadline = max(login_deadline, time.time() + 60)
                                     tani.adim(driver, "otp-girildi")
                                     time.sleep(5)
                         except Exception as input_err:
@@ -776,8 +952,8 @@ def login_and_download(headless=False, count=None, auto_sync=True, external_driv
                 from uets_api import TarayiciOturumu
                 adet = int(CONFIG.get("UETS_LISTE_ADEDI", 200))
                 mesajlar = None
-                # 1) Python'dan doğrudan, 2) olmazsa tarayıcının içinden (portalın kendi çerez/kökeniyle)
-                for api_sess in (_oturum(token, u_agent), TarayiciOturumu(driver, token)):
+                # 1) Tarayıcının kendi oturumu (aynı IP/çerez/kökenle), 2) olmazsa Python'dan doğrudan
+                for api_sess in (TarayiciOturumu(driver, token), _oturum(token, u_agent)):
                     try:
                         mesajlar = mesajlari_listele(api_sess, en_fazla=adet,
                                                      en_eski_gun=int(CONFIG.get("MAX_SCAN_DAYS", 30)) + 30)
@@ -949,9 +1125,25 @@ def login_and_download(headless=False, count=None, auto_sync=True, external_driv
                             except Exception:
                                 pass
                             oturum_dustu = False
-                            for eyp_sess in (_yeni_oturum(token, u_agent), _TO(driver, token)):
+                            for eyp_sess in (_TO(driver, token), _yeni_oturum(token, u_agent)):
                                 try:
                                     yol = eyp_indir(eyp_sess, mesaj_id, dl_dir)
+                                    time.sleep(0.35)
+                                    # İndirilen EYP'nin barkodunun beklenen tebligatla eşleştiğini doğrula
+                                    if yol and os.path.exists(yol) and b_code:
+                                        try:
+                                            meta = parse_eyp_file(yol, extract_files=False) or {}
+                                            in_barkod = str(meta.get("barkod") or meta.get("barcode") or "").strip()
+                                            if in_barkod and in_barkod != str(b_code).strip():
+                                                print(f"   ↳ ⚠️ İndirilen EYP barkodu ({in_barkod}) beklenenle ({b_code}) uyuşmuyor!")
+                                                try:
+                                                    os.remove(yol)
+                                                except OSError:
+                                                    pass
+                                                yol = None
+                                                continue
+                                        except Exception:
+                                            pass
                                     break
                                 except Exception as api_eyp_err:
                                     oturum_dustu = oturum_dustu or "401" in str(api_eyp_err) or "403" in str(api_eyp_err)
@@ -974,6 +1166,13 @@ def login_and_download(headless=False, count=None, auto_sync=True, external_driv
                             downloaded_eyp += 1
                             print(f"   ↳ 📥 EYP UETS API'den indirildi: {os.path.basename(yol)}")
                             continue
+                    if "login" in (driver.current_url or "").lower():
+                        print("   ↳ 🔑 Detay sayfasına geçerken oturum düştü; yeniden giriş yapılıyor...")
+                        try:
+                            _oturum_ac()
+                        except Exception as re_err:
+                            print(f"   ↳ ⚠️ Yeniden giriş başarısız: {re_err}")
+                            break
                     if mesaj_id:
                         # Tabloda aramak yerine detay sayfasını doğrudan aç (portal yolu: /messages/1/viewMessages/<id>)
                         print("   ↳ Detay sayfası doğrudan açılıyor...")
@@ -1044,6 +1243,23 @@ def login_and_download(headless=False, count=None, auto_sync=True, external_driv
 
                     before_eyp_files = set(os.listdir(dl_dir))
                     start_eyp_t = time.time()
+                    try:
+                        driver.execute_script("""
+                            if (!window.__uetsBlobHook) {
+                                window.__uetsBlobHook = true;
+                                window.__sonBlob = null;
+                                var origClick = HTMLAnchorElement.prototype.click;
+                                HTMLAnchorElement.prototype.click = function() {
+                                    if (this.href && this.href.indexOf('blob:') === 0) {
+                                        window.__sonBlob = {href: this.href, download: this.download || ''};
+                                    }
+                                    return origClick.apply(this, arguments);
+                                };
+                            }
+                            window.__sonBlob = null;
+                        """)
+                    except Exception:
+                        pass
                     driver.execute_script("arguments[0].click();", eyp_btn)
                     print(f"   ↳ 'EYP Paketini İndir' tıklandı...")
                     tani.adim(driver, f"eyp-tiklandi-{b_code or m_esas}")
@@ -1052,8 +1268,21 @@ def login_and_download(headless=False, count=None, auto_sync=True, external_driv
                     eyp_blob_saved = False
                     saved_eyp_file = None
 
+                    try:
+                        son_blob = driver.execute_script("return window.__sonBlob || null;")
+                    except Exception:
+                        son_blob = None
+                    if son_blob and son_blob.get("href"):
+                        b_name = son_blob.get("download") or f"{doc_uuid}.eyp"
+                        if not b_name.endswith(".eyp"):
+                            b_name += ".eyp"
+                        eyp_target = os.path.join(dl_dir, b_name)
+                        if download_blob_via_js(driver, son_blob["href"], eyp_target):
+                            eyp_blob_saved = True
+                            saved_eyp_file = eyp_target
+
                     # A. Doğrudan UETS API üzerinden indirmeyi dene (Hızlı, Garantili & Zaman Aşımına Karşı Korunaklı)
-                    if doc_uuid:
+                    if not eyp_blob_saved and doc_uuid:
                         try:
                             token = driver.execute_script('return localStorage.getItem("accessToken") || sessionStorage.getItem("accessToken");')
                             if token:
@@ -1180,6 +1409,11 @@ def run_daemon_mode(interval_minutes=15, headless=False, count=None, auto_sync=T
             pass
 
 def main():
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(line_buffering=True)
+        except Exception:
+            pass
     parser = argparse.ArgumentParser(description="UETS Otomatik Tebligat ve EYP İndirici (Selenium)")
     parser.add_argument("--count", "-c", type=int, default=None, help="İndirilecek son tebligat sayısı (varsayılan: tümü)")
     parser.add_argument("--headless", action="store_true", help="Tarayıcıyı başsız (ekransız) modda çalıştır")

@@ -145,12 +145,13 @@ def yarim_islemler(gorevler, en_az_dk=10):
 def tam_denetim(bildir=None, notion=True):
     """Hepsini çalıştırır. Okuma tam yapılamazsa BaglantiHatasi yükselir ve hiçbir şey silinmez.
     Döner: rapor sözlüğü."""
-    from ticktick_sync import tum_aktif_gorevler, clean_and_merge_duplicates
+    from ticktick_sync import tum_aktif_gorevler, clean_and_merge_duplicates, clean_completed_duplicates
     print("\n🧪 Bütünlük denetimi (yarım kalmış işler, mükerrerler, bozukluklar)...")
     rapor = {}
     gorevler = tum_aktif_gorevler(force=True)          # okunamazsa hata: aşağıda hiçbir şey yapılmaz
     rapor["yarim"] = yarim_islemler(gorevler)
-    rapor["tebligat"] = clean_and_merge_duplicates()          # tebligat + duruşma mükerrerleri
+    rapor["tebligat"] = clean_and_merge_duplicates()          # tebligat + duruşma + çapraz durum mükerrerleri
+    rapor["tamamlanan_silinen"] = clean_completed_duplicates()
     rapor["kart_birlesen"], rapor["kart_silinen"], rapor["kart_elle"] = kart_mukerrerlerini_birlestir(tum_aktif_gorevler(force=True))
     if notion:
         try:

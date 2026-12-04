@@ -9,32 +9,82 @@ import smtplib
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from email.mime.application import MIMEApplication
+import requests
 from config import CONFIG
 
-SMTP_HOST = "smtp.gmail.com"
-SMTP_PORT = 465
-SMTP_USER = CONFIG.get("GMAIL_USER") or ""
-SMTP_PASS = (CONFIG.get("GMAIL_APP_PASS") or "").replace(" ", "").strip()
-TICKTICK_EMAIL = CONFIG.get("TICKTICK_EMAIL") or ""
+
+def _smtp_ayarlari():
+    host = (CONFIG.get("SMTP_HOST") or "smtp.gmail.com").strip()
+    try:
+        port = int(CONFIG.get("SMTP_PORT") or 465)
+    except (TypeError, ValueError):
+        port = 465
+    user = (CONFIG.get("SMTP_USER") or CONFIG.get("GMAIL_USER") or "").strip()
+    password = (CONFIG.get("SMTP_PASS") or CONFIG.get("GMAIL_APP_PASS") or "").replace(" ", "").strip()
+    tt_email = (CONFIG.get("TICKTICK_EMAIL") or "").strip()
+    return host, port, user, password, tt_email
+
+
+def _smtp_baglan(host, port, user, password, timeout=15):
+    if port == 465:
+        server = smtplib.SMTP_SSL(host, port, timeout=timeout)
+    else:
+        server = smtplib.SMTP(host, port, timeout=timeout)
+        server.ehlo()
+        server.starttls()
+        server.ehlo()
+    server.login(user, password)
+    return server
+
+
+def smtp_dogrula():
+    """SMTP kimlik bilgilerini e-posta göndermeden doğrular. Döner: (ok, mesaj)."""
+    host, port, user, password, tt_email = _smtp_ayarlari()
+    if not (user and password and tt_email):
+        return False, "SMTP_USER/GMAIL_USER, SMTP_PASS/GMAIL_APP_PASS veya TICKTICK_EMAIL eksik"
+    try:
+        with _smtp_baglan(host, port, user, password, timeout=10):
+            return True, f"{host}:{port} ({user})"
+    except Exception as e:
+        return False, f"{host}:{port} giriş hatası ({e}); GMAIL_APP_PASS veya SMTP_PASS yenilenmeli"
+
+
+def _smtp_hatasi_bildir(mesaj):
+    try:
+        import defter
+        if not defter.uyari_yeni_mi("smtp_auth_error", mesaj):
+            return
+    except Exception:
+        pass
+    token = CONFIG.get("TELEGRAM_BOT_TOKEN")
+    chat_id = CONFIG.get("TELEGRAM_CHAT_ID")
+    if token and chat_id:
+        try:
+            requests.post(
+                f"https://api.telegram.org/bot{token}/sendMessage",
+                json={"chat_id": chat_id, "text": mesaj},
+                timeout=8,
+            )
+        except Exception:
+            pass
+
 
 def send_task_via_email(subject, body, attachment_paths=None):
     """
     TickTick'e e-posta yoluyla görev ve orijinal dosya ekleri (PDF, UDF vb.) gönderir.
     """
-    if not (SMTP_USER and SMTP_PASS and TICKTICK_EMAIL):
-        eksik = [ad for ad, v in (("Gmail adresi", SMTP_USER), ("Gmail uygulama şifresi", SMTP_PASS),
-                                  ("TickTick e-posta adresi", TICKTICK_EMAIL)) if not v]
-        print(f"⚠️ EYP ekleri TickTick'e GÖNDERİLEMEDİ: {', '.join(eksik)} girilmemiş "
-              "(CanEditor → Notion / TickTick / Telegram → API Anahtarları). Girince bir sonraki turda gönderilir.")
+    host, port, user, password, tt_email = _smtp_ayarlari()
+    if not (user and password and tt_email):
+        print("⚠️ E-posta ile görev gönderilemedi: .env içinde GMAIL_USER/SMTP_USER, GMAIL_APP_PASS/SMTP_PASS ve TICKTICK_EMAIL olmalı.")
         return False
     msg = MIMEMultipart()
-    msg["From"] = SMTP_USER
-    msg["To"] = TICKTICK_EMAIL
+    msg["From"] = user
+    msg["To"] = tt_email
     msg["Subject"] = subject
-    
+
     # Gövde metni
     msg.attach(MIMEText(body, "plain", "utf-8"))
-    
+
     # Dosya ekleri
     attached_count = 0
     if attachment_paths:
@@ -51,13 +101,20 @@ def send_task_via_email(subject, body, attachment_paths=None):
                 attached_count += 1
             except Exception as e:
                 print(f"⚠️ Dosya eklenemedi ({fname}): {e}")
-                
+
     try:
-        with smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, timeout=15) as server:
-            server.login(SMTP_USER, SMTP_PASS)
-            server.sendmail(SMTP_USER, TICKTICK_EMAIL, msg.as_string())
+        with _smtp_baglan(host, port, user, password, timeout=20) as server:
+            server.sendmail(user, tt_email, msg.as_string())
         print(f"   ✉️ TickTick'e E-posta Gönderildi: {subject} ({attached_count} dosya eklendi)")
         return True
     except Exception as e:
-        print(f"⚠️ SMTP E-posta gönderim hatası: {e}")
+        err_msg = (
+            f"⚠️ SMTP E-posta gönderim hatası ({host}:{port}): {e}\n"
+            f"   💡 GMAIL_APP_PASS / SMTP_PASS geçersiz veya süresi dolmuş olabilir; ekler şimdilik TickTick'e yüklenemedi."
+        )
+        print(err_msg)
+        _smtp_hatasi_bildir(
+            f"⚠️ Avukat Asistanı SMTP/E-posta Hatası: EYP ekleri TickTick'e gönderilemedi ({e}). "
+            f"Lütfen .env içindeki GMAIL_APP_PASS veya SMTP_* ayarlarını yenileyin."
+        )
         return False

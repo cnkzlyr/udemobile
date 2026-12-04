@@ -432,6 +432,22 @@ def tebligat_kaydet(item, ticktick_id=None):
             c.execute(insert(tebligatlar).values(anahtar=an[:190], kayit=datetime.now().replace(microsecond=0), **alanlar))
 
 
+def tebligat_bul(barkod="", uets_no=""):
+    """Barkod veya UETS numarasına göre defterdeki tebligat kaydını (ticktick_id dahil) döndürür."""
+    barkod = (barkod or "").strip()
+    uets_no = (uets_no or "").strip()
+    an = barkod or (f"UETS:{uets_no}" if uets_no else "")
+    if not an:
+        return None
+    with motor().connect() as c:
+        row = c.execute(select(tebligatlar).where(tebligatlar.c.anahtar == an[:190])).first()
+        if not row and barkod:
+            row = c.execute(select(tebligatlar).where(tebligatlar.c.barkod == barkod)).first()
+        if not row and uets_no:
+            row = c.execute(select(tebligatlar).where(tebligatlar.c.uets_no == uets_no)).first()
+        return dict(row._mapping) if row else None
+
+
 def durusma_kaydet(uid, birim, esas, baslangic, baslik="", yer="", ticktick_id=None, iptal=False):
     e = motor()
     if baslangic is not None and getattr(baslangic, "tzinfo", None) is not None:

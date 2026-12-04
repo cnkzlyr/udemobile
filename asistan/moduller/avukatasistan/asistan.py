@@ -140,6 +140,12 @@ def durum(ek):
         print(f"☑️ TickTick erişimi: {'✅ tamam' if r.status_code == 200 else f'❌ HTTP {r.status_code} (anahtar geçersiz/süresi dolmuş?)'}")
     except Exception as e:
         print(f"☑️ TickTick erişimi: ❌ {e}")
+    try:
+        from mail_sender import smtp_dogrula
+        smtp_ok, smtp_msg = smtp_dogrula()
+        print(f"📧 SMTP (EYP ek gönderimi): {'✅ ' + smtp_msg if smtp_ok else '❌ ' + smtp_msg}")
+    except Exception as e:
+        print(f"📧 SMTP (EYP ek gönderimi): ❌ {e}")
     print("📁 İndirme/arşiv klasörleri:")
     for d in CONFIG.get("DOWNLOAD_DIRS", []):
         print(f"   {'✅' if os.path.isdir(d) else '—'} {d}")

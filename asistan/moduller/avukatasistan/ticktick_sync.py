@@ -651,9 +651,54 @@ def get_related_court_projects(court):
         return ["İdareMahkemesi", "VergiMahkemesi", "BİM_İdareDosyaları", "DanıştayDosyaları"]
     return ["AsliyeHukukMahkemesi", "AsliyeTicaretMahkemesi", "İşMahkemesi", "SulhHukukMahkemesi", "AileMahkemesi", "BAM_HukukDairesi", "Yargıtay-HukukDairesi"]
 
-def find_or_create_parent_task(court, esas_no, project_id, client_tag="", notion_url="", konu="", konu_kaynak="Notion"):
+def _kart_zenginlestir(kart, court, esas_no, project_id, client_tag="", notion_url="", parties=None, konu="", konu_kaynak="Notion"):
+    """Mevcut Ana Dava Kartında müvekkil etiketi, Notion linki, taraf bilgisi veya konu eksikse tamamlar."""
+    if not kart or not kart.get("id"):
+        return
+    if not (client_tag or notion_url or parties or konu):
+        return
+    icerik = kart.get("content") or ""
+    yeni_icerik = icerik
+    raw_tag = client_tag.replace("#", "").strip() if client_tag else ""
+    is_cmk_parent = raw_tag.startswith("cmk_") or "cmk" in raw_tag.lower() or any("cmk" in tg.lower() for tg in (kart.get("tags") or []))
+    beklenen_tags = [tg for tg in normalize_tags([raw_tag] if raw_tag else [], is_cmk=is_cmk_parent) if tg != "uets"]
+    mevcut_tags = list(kart.get("tags") or [])
+    yeni_tags = [tg for tg in normalize_tags(etiket_birlestir(mevcut_tags, beklenen_tags), is_cmk=is_cmk_parent) if tg != "uets"]
+
+    if not kimlik.var_mi(yeni_icerik):
+        yeni_icerik = kimlik.ekle(yeni_icerik, kimlik.satir("DOSYA", mahkeme=court, esas=esas_no))
+    if raw_tag and f"#{raw_tag}" not in yeni_icerik:
+        yeni_icerik = yeni_icerik.rstrip() + f"\n👤 **Müvekkil:** #{raw_tag}"
+    if notion_url and "notion.so" not in yeni_icerik.lower() and "notion.site" not in yeni_icerik.lower():
+        yeni_icerik = yeni_icerik.rstrip() + f"\n🔗 **Notion Dosyası:** {notion_url}"
+    if konu:
+        try:
+            import gorev_format
+            if gorev_format.konu_oku(yeni_icerik) != konu.strip():
+                yeni_icerik = gorev_format.konu_blogu(yeni_icerik, konu, konu_kaynak)
+        except Exception:
+            pass
+    if parties and "TARAFLAR:" not in yeni_icerik:
+        taraf_satirlari = ["", "👥 **TARAFLAR:**"] + [f"- **{p.get('rol', '')}:** {p.get('adi', '')}" for p in parties if p.get("adi")]
+        if len(taraf_satirlari) > 2:
+            yeni_icerik = yeni_icerik.rstrip() + "\n" + "\n".join(taraf_satirlari)
+
+    degisti_icerik = yeni_icerik != icerik
+    degisti_tag = sorted(yeni_tags) != sorted(mevcut_tags)
+    if degisti_icerik or degisti_tag:
+        update_task_details(
+            kart["id"],
+            kart.get("projectId") or project_id,
+            None,
+            tags=yeni_tags if degisti_tag else None,
+            content=yeni_icerik if degisti_icerik else None,
+        )
+
+
+def find_or_create_parent_task(court, esas_no, project_id, client_tag="", notion_url="", konu="", konu_kaynak="Notion", parties=None):
     """
     Mahkeme ve esas no için Ana Dava Kartını bulur; yoksa otomatik açar.
+    Var olan kartta müvekkil etiketi, Notion linki, konu veya taraf bilgisi eksikse tamamlar.
     Daima (parent_id, actual_project_id) çifti döndürür ki TickTick içinde subtask ile parent aynı projede olsun.
     """
     global SON_KART_YENI
@@ -662,13 +707,18 @@ def find_or_create_parent_task(court, esas_no, project_id, client_tag="", notion
     try:
         t0 = kimlige_gore_bul("DOSYA", esas=esas_no, mahkeme=court)
         if t0:
-            return t0["id"], t0.get("_pid") or t0.get("projectId") or project_id
+            actual_pid = t0.get("_pid") or t0.get("projectId") or project_id
+            _kart_zenginlestir(t0, court, esas_no, actual_pid, client_tag=client_tag, notion_url=notion_url,
+                               parties=parties, konu=konu, konu_kaynak=konu_kaynak)
+            return t0["id"], actual_pid
     except Exception:  # noqa: BLE001
         pass
     # 1. Mevcut projede ara (okunamazsa TickTickOkumaHatasi: kart "yok" sanılıp kopyası AÇILMAZ)
     tasks = get_project_tasks_live(project_id)
     for t in tasks:
         if is_case_card(t) and esas_no in (t.get("title") or ""):
+            _kart_zenginlestir(t, court, esas_no, project_id, client_tag=client_tag, notion_url=notion_url,
+                               parties=parties, konu=konu, konu_kaynak=konu_kaynak)
             return t["id"], project_id
             
     # 2. İlgili diğer mahkeme listelerinde ara
@@ -680,6 +730,8 @@ def find_or_create_parent_task(court, esas_no, project_id, client_tag="", notion
         for t in r_tasks:
             if is_case_card(t) and esas_no in (t.get("title") or ""):
                 # Parent bu projede! Alt görev de bu projede olmalı
+                _kart_zenginlestir(t, court, esas_no, r_pid, client_tag=client_tag, notion_url=notion_url,
+                                   parties=parties, konu=konu, konu_kaynak=konu_kaynak)
                 return t["id"], r_pid
                 
     # 3. Bulunamadıysa yeni Ana Dava Dosyası Kartı oluştur
@@ -691,6 +743,10 @@ def find_or_create_parent_task(court, esas_no, project_id, client_tag="", notion
             
     import gorev_format
     content = gorev_format.dosya_karti_icerigi(court, esas_no, raw_tag, notion_url, konu=konu, konu_kaynak=konu_kaynak)
+    if parties:
+        taraf_satirlari = [f"- **{p.get('rol', '')}:** {p.get('adi', '')}" for p in parties if p.get("adi")]
+        if taraf_satirlari:
+            content += "\n\n👥 **TARAFLAR:**\n" + "\n".join(taraf_satirlari) + "\n"
 
     url = f"{CONFIG['TICKTICK_API_BASE']}/task"
     payload = {
@@ -767,6 +823,44 @@ def find_existing_tebligat_in_completed(barcode, esas_no, court, deadlines=None)
                         return t
                         
     return None
+
+
+def find_existing_tebligat_closed(barcode, esas_no, court, project_id=None, deadlines=None, uets_no=""):
+    """Tamamlandı (status=2) VE Yapılmayacak (status=-1) görevleri birlikte arar."""
+    comp = find_existing_tebligat_in_completed(barcode, esas_no, court, deadlines=deadlines)
+    if comp:
+        return comp
+
+    adaylar = []
+    if barcode:
+        st = get_barcode_state(barcode) or {}
+        if st.get("task_id") and st.get("project_id"):
+            adaylar.append((st["project_id"], st["task_id"]))
+    if uets_no:
+        st_u = get_barcode_state(f"UETS:{uets_no}") or {}
+        if st_u.get("task_id") and st_u.get("project_id"):
+            adaylar.append((st_u["project_id"], st_u["task_id"]))
+    try:
+        import defter
+        dk = defter.tebligat_bul(barkod=barcode or "", uets_no=uets_no or "")
+        if dk and dk.get("ticktick_id"):
+            tid = dk["ticktick_id"]
+            pids = [p for p in (project_id, PROJECT_IDS.get(determine_list(court)) if court else None, "inbox") if p]
+            for pid in dict.fromkeys(pids):
+                adaylar.append((pid, tid))
+    except Exception:
+        pass
+
+    gorulen = set()
+    for pid, tid in adaylar:
+        if (pid, tid) in gorulen:
+            continue
+        gorulen.add((pid, tid))
+        t_obj = gorev_getir(pid, tid)
+        if t_obj and t_obj.get("status", 0) != 0:
+            return t_obj
+    return None
+
 
 def find_existing_tebligat_in_active(barcode, esas_no, court, project_id, deadlines=None):
     """
@@ -891,13 +985,233 @@ def create_task_direct_api(title, project_id, parent_id, content, start_iso, due
     created = tt_post(url, payload, what="görev")
     return created if created and created.get("id") else None
 
+def _tamamla_alt_gorev(project_id, task_id):
+    """Kapalı (Tamamlandı/Yapılmayacak) tebligatın altına sonradan eklenen ek alt görevini kapatır."""
+    if not (project_id and task_id):
+        return
+    try:
+        requests.post(
+            f"{CONFIG['TICKTICK_API_BASE']}/project/{project_id}/task/{task_id}/complete",
+            headers=get_ticktick_headers(),
+            timeout=8,
+        )
+    except Exception:
+        pass
+
+
+def _icerik_bolum_ekle(icerik, baslik_onek, blok):
+    """İçeriğe eksik bir bölümü (TARAFLAR, EKLİ EVRAKLAR vb.) kullanıcı/asistan notlarını bozmadan ekler."""
+    if not blok:
+        return icerik
+    if baslik_onek and baslik_onek in icerik:
+        return icerik
+    for ayirici in ("### YAPILACAK İŞLEM", "🧭 ASİSTAN NOTU"):
+        idx = icerik.find(ayirici)
+        if idx != -1:
+            once = icerik[:idx].rstrip()
+            sonra = icerik[idx:]
+            return f"{once}\n\n{blok.strip()}\n\n{sonra}"
+    return icerik.rstrip() + "\n\n" + blok.strip() + "\n"
+
+
+def _zenginlestir_tebligat_gorevi(task, tebligat, project_id, parent_id, tags, title, notion_url="", list_name="Inbox", is_cmk=False):
+    """
+    Açık (0), Tamamlandı (2) veya Yapılmayacak (-1) fark etmeksizin var olan tebligat görevini kontrol eder;
+    eki, barkodu, etiketi, tarafı, Notion linki, kimlik satırı veya üst dava kartı eksikse tamamlar.
+    Kullanıcının elle düzenlediği başlığı ve notları ASLA ezmez; kapalı görevin durumunu korur.
+    """
+    court = tebligat["court"]
+    esas_no = tebligat["esas_no"]
+    barcode = tebligat.get("barcode") or ""
+    uets_no = tebligat.get("uets_no") or ""
+    deadlines = tebligat["deadlines"]
+    parties = tebligat.get("parties", [])
+    documents = tebligat.get("documents", [])
+    extracted_paths = tebligat.get("extracted_paths", [])
+    target_due_iso = deadlines.get("due_iso")
+
+    tid = task["id"]
+    t_pid = task.get("projectId") or task.get("_pid") or project_id
+    is_closed = task.get("status", 0) != 0
+    eski_icerik = task.get("content") or ""
+    yeni_icerik = eski_icerik
+
+    # 1. Kimlik satırı (barkod/mahkeme/esas/uets_no eksikse tamamla)
+    k = kimlik.oku(yeni_icerik)
+    merged_mahkeme = court or k.get("mahkeme", "")
+    merged_esas = esas_no or k.get("esas", "")
+    merged_barkod = barcode or k.get("barkod", "")
+    merged_uets = uets_no or k.get("uets_no", "")
+    merged_gonderen = tebligat.get("gonderen") or k.get("gonderen", "")
+    if (not k
+            or (merged_barkod and not k.get("barkod"))
+            or (merged_esas and not k.get("esas"))
+            or (merged_mahkeme and not k.get("mahkeme"))
+            or (merged_uets and not k.get("uets_no"))):
+        yeni_k = kimlik.satir(
+            "TEBLİGAT",
+            mahkeme=merged_mahkeme,
+            esas=merged_esas,
+            barkod=merged_barkod,
+            uets_no=merged_uets,
+            gonderen=merged_gonderen,
+        )
+        yeni_icerik = kimlik.ekle(yeni_icerik, yeni_k)
+
+    # 2. Gövdede Barkod, Notion Linki, Taraflar, Evraklar ve Yerel Yol eksiklerini tamamla
+    if barcode and barcode not in yeni_icerik:
+        yeni_icerik = _icerik_bolum_ekle(yeni_icerik, None, f"- **Barkod:** `{barcode}`")
+    if notion_url and "notion.so" not in yeni_icerik.lower() and "notion.site" not in yeni_icerik.lower():
+        satirlar = yeni_icerik.splitlines()
+        satirlar.insert(1 if satirlar else 0, f"🔗 **Notion Dosyası:** {notion_url}")
+        yeni_icerik = "\n".join(satirlar)
+    if parties and "TARAFLAR:" not in yeni_icerik:
+        taraf_blok = "👥 **TARAFLAR:**\n" + "\n".join(
+            f"- **{p.get('rol', '')}:** {p.get('adi', '')}" for p in parties if p.get("adi")
+        )
+        yeni_icerik = _icerik_bolum_ekle(yeni_icerik, "TARAFLAR:", taraf_blok)
+    if documents and "EKLİ EVRAKLAR" not in yeni_icerik:
+        evrak_satirlari = ["📑 **EKLİ EVRAKLAR (EYP Paketi):**"]
+        for doc in documents:
+            line = f"- 📄 `{doc['name']}`"
+            if doc.get("doc_type"):
+                line += f" ({doc['doc_type']})"
+            if doc.get("hearing_date"):
+                line += f" ⚖️ **Duruşma: {doc['hearing_date']} {doc.get('hearing_time') or ''}**"
+            evrak_satirlari.append(line)
+        yeni_icerik = _icerik_bolum_ekle(yeni_icerik, "EKLİ EVRAKLAR", "\n".join(evrak_satirlari))
+    if extracted_paths and "Cihazdaki Dosya Yolu" not in yeni_icerik:
+        folder_dir = os.path.dirname(extracted_paths[0])
+        yeni_icerik = _icerik_bolum_ekle(yeni_icerik, "Cihazdaki Dosya Yolu", f"📁 **Cihazdaki Dosya Yolu:**\n`{folder_dir}`")
+
+    # 3. Etiketleri tamamla ve normalize et
+    mevcut_tags = list(task.get("tags") or [])
+    birlesik_tags = normalize_tags(etiket_birlestir(mevcut_tags, tags), is_cmk=is_cmk, is_uets=True)
+    degisti_tags = sorted(birlesik_tags) != sorted(mevcut_tags)
+
+    # 4. Üst görev (Parent) kontrolü — yalnızca parentId yoksa
+    hedef_parent = None
+    if not task.get("parentId") and parent_id:
+        if t_pid == project_id:
+            hedef_parent = parent_id
+        elif esas_no and t_pid != "inbox":
+            for pt in get_project_tasks_live(t_pid):
+                if is_case_card(pt) and esas_no in (pt.get("title") or ""):
+                    hedef_parent = pt["id"]
+                    break
+
+    # 5. Başlık formatı (kullanıcının özel başlığı ASLA ezilmez!)
+    cur_title = (task.get("title") or "").strip()
+    hedef_title = None
+    if not is_closed and not kimlik.kullanici_basligi_mi(cur_title):
+        if cur_title.startswith("#") or "Son Gün:" not in cur_title:
+            hedef_title = title
+
+    # 6. Tarih kontrolü (yalnızca açık görevlerde eksikse veya eski saat dilimi hatası varsa)
+    hedef_start = None
+    hedef_due = None
+    if not is_closed:
+        cur_start = task.get("startDate") or ""
+        cur_due = task.get("dueDate") or ""
+        if not cur_start or not cur_due or re.search(r"T(14|20):00:00\+0300$", cur_due):
+            hedef_start = deadlines["start_iso"]
+            hedef_due = target_due_iso
+
+    degisti_icerik = yeni_icerik != eski_icerik
+    if degisti_icerik or degisti_tags or hedef_parent or hedef_title or hedef_start or hedef_due:
+        update_task_details(
+            tid,
+            t_pid,
+            hedef_parent,
+            start_iso=hedef_start,
+            due_iso=hedef_due,
+            tags=birlesik_tags if degisti_tags else None,
+            title=hedef_title,
+            content=yeni_icerik if degisti_icerik else None,
+        )
+        eklenenler = []
+        if degisti_icerik:
+            eklenenler.append("kimlik/barkod/taraf")
+        if degisti_tags:
+            eklenenler.append("etiket")
+        if hedef_parent:
+            eklenenler.append("üst görev")
+        if hedef_title:
+            eklenenler.append("biçim")
+        if hedef_start or hedef_due:
+            eklenenler.append("tarih")
+        print(f"   ✨ Mevcut görev tamamlandı ({', '.join(eklenenler)}): {court} [{esas_no}]")
+
+    # 7. Eksik EYP Eki (Açık, Tamamlandı veya Yapılmayacak fark etmeksizin!)
+    if barcode:
+        st_ek = get_barcode_state(barcode) or {}
+        if st_ek.get("ek_gonderildi") and not st_ek.get("ek_gorevi"):
+            bekleyen = kimlige_gore_bul("EK", barkod=barcode)
+            if bekleyen:
+                if bekleyen.get("parentId") != tid:
+                    tt_post(f"{CONFIG['TICKTICK_API_BASE']}/task/{bekleyen['id']}",
+                            {"id": bekleyen["id"], "projectId": t_pid, "parentId": tid}, what="ek alt görevi bağlama")
+                if is_closed:
+                    _tamamla_alt_gorev(t_pid, bekleyen["id"])
+                update_barcode_state(barcode, tid, has_eyp=True, project_id=t_pid,
+                                     status="completed" if is_closed else "active", ek_gorevi=bekleyen["id"])
+                print("   🔗 Önceki turda gönderilen ekler görevin altına bağlandı.")
+
+    has_real_attachment = gercek_ek_var(task, barcode)
+    if extracted_paths and not has_real_attachment:
+        print(f"   📎 Eksik EYP Eki Tamamlanıyor! Ekler görevin ALTINA ekleniyor ({court} - {esas_no})...")
+        ek_kimlik = kimlik.satir("EK", mahkeme=court, esas=esas_no, barkod=barcode)
+
+        def _ek_gorevini_bagla(ek):
+            if ek.get("parentId") != tid:
+                tt_post(f"{CONFIG['TICKTICK_API_BASE']}/task/{ek['id']}",
+                        {"id": ek["id"], "projectId": t_pid, "parentId": tid}, what="ek alt görevi bağlama")
+            if is_closed:
+                _tamamla_alt_gorev(t_pid, ek["id"])
+            update_barcode_state(barcode, tid, has_eyp=True, project_id=t_pid,
+                                 status="completed" if is_closed else "active", ek_gorevi=ek["id"])
+
+        onceki = kimlige_gore_bul("EK", barkod=barcode) if barcode else None
+        if onceki:
+            _ek_gorevini_bagla(onceki)
+            print("   🔗 Önceki ek görevi bulunup mevcut görevin altına bağlandı.")
+            has_real_attachment = True
+        else:
+            list_tag = f" ~{list_name}" if list_name and list_name != "Inbox" else ""
+            ek_konu = f"📎 EYP ekleri - {court} - {esas_no} Esas{list_tag}"
+            ek_govde = (ek_kimlik + "\n\n📎 Bu alt görev, üstteki tebligatın EYP paketinden çıkan evrakları taşır.\n"
+                        "Asıl iş üst görevde; bu görevi tamamlayabilir ya da silebilirsiniz.\n")
+            known_ids = {t["id"] for t in tum_aktif_gorevler(force=True)}
+            sent = send_task_via_email(ek_konu, ek_govde, extracted_paths)
+            if sent and barcode:
+                update_barcode_state(barcode, tid, has_eyp=True, project_id=t_pid,
+                                     status="completed" if is_closed else "active", ek_gonderildi=time.time())
+            if sent:
+                print("   ⏳ TickTick ekleri işliyor (en çok 70 sn)...")
+                baglandi = False
+                for _ in range(14):
+                    time.sleep(5)
+                    for ct in tum_aktif_gorevler(force=True):
+                        if ct["id"] not in known_ids and kimlik.oku(ct.get("content") or "").get("tur") == "EK" \
+                                and kimlik.oku(ct.get("content") or "").get("barkod") == barcode:
+                            _ek_gorevini_bagla(ct)
+                            print("   ✅ Ekler mevcut görevin altına bağlandı.")
+                            baglandi = True
+                            has_real_attachment = True
+                            break
+                    if baglandi:
+                        break
+                if not baglandi:
+                    print("   ⏳ E-posta TickTick'e ulaştı; ek görevi gelince bir sonraki turda bağlanacak.")
+
+    update_barcode_state(barcode, tid, has_eyp=has_real_attachment, project_id=t_pid,
+                         status="completed" if is_closed else "active")
+
+
 def create_or_update_uets_subtask(tebligat, project_id, parent_id, client_tag="", notion_url="", list_name="Inbox", is_cmk=False, force=False):
     """
-    UETS Tebligatı için alt görev oluşturur veya var olan görevi mükerrer yapmadan günceller.
-    - Tamamlanmış / yapılmayacak görevleri kontrol eder.
-    - Merci türüne göre doğru süreyi (İcra/Ceza: 7 gün, Hukuk: 14 gün, İdari: 30 gün) ve hafta sonu kuralını seçer.
-    - E-posta ile ek gönderiminde tarih bozulmasını engeller.
-    - Kullanıcının elle girdiği notları ASLA bozmaz.
+    UETS Tebligatı için alt görev oluşturur veya var olan görevi (açık, tamamlanmış, yapılmayacak)
+    mükerrer yapmadan eksikleriyle (ek, barkod, etiket, taraf, üst görev) tamamlar.
     """
     if isinstance(parent_id, (tuple, list)):
         p_id = parent_id[0] if parent_id else None
@@ -909,69 +1223,54 @@ def create_or_update_uets_subtask(tebligat, project_id, parent_id, client_tag=""
     court = tebligat["court"]
     esas_no = tebligat["esas_no"]
     barcode = tebligat.get("barcode") or ""
+    uets_no = tebligat.get("uets_no") or ""
     deadlines = tebligat["deadlines"]
     parties = tebligat.get("parties", [])
     documents = tebligat.get("documents", [])
     extracted_paths = tebligat.get("extracted_paths", [])
-    
-    # Uygulanacak yasal süreyi belirle (7, 14 veya 30 gün)
+
     target_deadline_str = deadlines.get("target_str") or deadlines["d14_str"]
-    target_due_iso = deadlines.get("due_iso") or deadlines["due_iso"]
+    target_due_iso = deadlines.get("due_iso")
     target_label = deadlines.get("target_label") or "Yasal Süre"
-    
+
     title = f"📨 TEBLİGAT - {court} - {esas_no} Esas (Son Gün: {target_deadline_str})"
-    
-    # -------------------------------------------------------------------------
-    # ADIM 1: Tamamlanmış (status=2) veya Kapatılmış / Yapılmayacak Görev Kontrolü
-    # -------------------------------------------------------------------------
-    completed_task = find_existing_tebligat_in_completed(barcode, esas_no, court, deadlines=deadlines)
-    if completed_task:
-        c_status = completed_task.get("status")
-        lbl = "Tamamlandı" if c_status == 2 else "Yapılmayacak"
-        print(f"   🛡️ Bu tebligat daha önce '{lbl}' olarak kapatılmış ({court} - {esas_no}, Barkod: {barcode}). Yeniden açılmadı.")
-        update_barcode_state(barcode, completed_task["id"], has_eyp=True, project_id=completed_task.get("projectId"))
-        return completed_task["id"], False, "completed"
-        
-    b_state = get_barcode_state(barcode) if barcode else {}
-    if b_state and (b_state.get("status") in ["completed", 2, "2"]):
-        print(f"   🛡️ Bu tebligat daha önce 'Tamamlandı' olarak kapatılmış ({court} - {esas_no}, Barkod: {barcode}). Yeniden açılmadı.")
-        return b_state.get("task_id", "completed"), False, "completed"
-        
-    if b_state and b_state.get("task_id") and b_state.get("project_id"):
-        tid = b_state["task_id"]
-        pid = b_state["project_id"]
-        try:
-            r = requests.get(f"{CONFIG['TICKTICK_API_BASE']}/project/{pid}/task/{tid}", headers=get_ticktick_headers(), timeout=6)
-            if r.status_code == 200:
-                t_obj = r.json()
-                if t_obj.get("status", 0) != 0:
-                    lbl = "Tamamlandı" if t_obj.get("status") == 2 else "Yapılmayacak"
-                    print(f"   🛡️ Bu tebligat daha önce '{lbl}' olarak kapatılmış ({court} - {esas_no}). Yeniden açılmadı.")
-                    update_barcode_state(barcode, tid, has_eyp=True, project_id=pid, status="completed")
-                    return tid, False, "completed"
-        except Exception:
-            pass
 
-    # -------------------------------------------------------------------------
-    # ADIM 2: Aktif Görevler Arasında Mükerrer Kontrolü
-    # -------------------------------------------------------------------------
-    existing_task, task_pid = find_existing_tebligat_in_active(barcode, esas_no, court, project_id, deadlines=deadlines)
-    if existing_task:
-        project_id = task_pid
-
-    # Etiketleri Kurala Göre Normalize Et (#erolatmaca, #cmk_..., #cmk, #uets vb.)
     raw_tag = client_tag.replace("#", "").strip() if client_tag else ""
     initial_tags = ["uets"]
     if raw_tag:
         initial_tags.append(raw_tag)
     tags = normalize_tags(initial_tags, is_cmk=is_cmk)
-            
+
+    # -------------------------------------------------------------------------
+    # ADIM 1: Tamamlanmış (status=2) veya Yapılmayacak (status=-1) Kontrolü & Eksik Tamamlama
+    # -------------------------------------------------------------------------
+    closed_task = find_existing_tebligat_closed(barcode, esas_no, court, project_id=project_id, deadlines=deadlines, uets_no=uets_no)
+    if closed_task:
+        c_status = closed_task.get("status")
+        lbl = "Tamamlandı" if c_status == 2 else "Yapılmayacak"
+        print(f"   🛡️ Bu tebligat daha önce '{lbl}' olarak kapatılmış ({court} - {esas_no}, Barkod: {barcode}). Eksikleri kontrol ediliyor...")
+        _zenginlestir_tebligat_gorevi(closed_task, tebligat, project_id, parent_id, tags, title,
+                                      notion_url=notion_url, list_name=list_name, is_cmk=is_cmk)
+        return closed_task["id"], False, "completed"
+
+    # -------------------------------------------------------------------------
+    # ADIM 2: Aktif Görevler Arasında Mükerrer Kontrolü & Eksik Tamamlama
+    # -------------------------------------------------------------------------
+    existing_task, task_pid = find_existing_tebligat_in_active(barcode, esas_no, court, project_id, deadlines=deadlines)
+    if existing_task:
+        _zenginlestir_tebligat_gorevi(existing_task, tebligat, task_pid or project_id, parent_id, tags, title,
+                                      notion_url=notion_url, list_name=list_name, is_cmk=is_cmk)
+        return existing_task["id"], False, "updated"
+
+    # -------------------------------------------------------------------------
+    # ADIM 3: YEPYENİ Görev İçeriği Hazırla
+    # -------------------------------------------------------------------------
     kimlik_s = kimlik.satir("TEBLİGAT", mahkeme=court, esas=esas_no, barkod=barcode,
-                            uets_no=tebligat.get("uets_no", ""), gonderen=tebligat.get("gonderen", ""))
+                            uets_no=uets_no, gonderen=tebligat.get("gonderen", ""))
     content = kimlik_s + "\n\n🔔 **YENİ ELEKTRONİK TEBLİGAT**\n\n"
     if notion_url:
         content += f"🔗 **Notion Dosyası:** {notion_url}\n\n"
-        
+
     content += f"- **Merci:** {court}\n"
     content += f"- **Dosya:** {esas_no} Esas\n"
     content += f"- **Barkod:** `{barcode}`\n"
@@ -980,13 +1279,13 @@ def create_or_update_uets_subtask(tebligat, project_id, parent_id, client_tag=""
     content += f"- ⏳ **UYGULANAN YASAL SÜRE:** **{target_deadline_str} (17:00)** ✅ ({target_label})\n"
     content += f"- **7 Günlük Süre Sonu:** {deadlines['d7_str']}\n"
     content += f"- **14 Günlük Süre Sonu:** {deadlines['d14_str']} (17:00)\n\n"
-    
+
     if parties:
         content += "👥 **TARAFLAR:**\n"
         for p in parties:
             content += f"- **{p['rol']}:** {p['adi']}\n"
         content += "\n"
-        
+
     if documents:
         content += "📑 **EKLİ EVRAKLAR (EYP Paketi):**\n"
         for doc in documents:
@@ -997,94 +1296,13 @@ def create_or_update_uets_subtask(tebligat, project_id, parent_id, client_tag=""
                 line += f" ⚖️ **Duruşma: {doc['hearing_date']} {doc.get('hearing_time') or ''}**"
             content += line + "\n"
         content += "\n"
-        
+
     if extracted_paths:
         folder_dir = os.path.dirname(extracted_paths[0])
         content += f"📁 **Cihazdaki Dosya Yolu:**\n`{folder_dir}`\n\n"
-        
+
     content += "### YAPILACAK İŞLEM & CEVAP NOTU:\n\n"
 
-    # -------------------------------------------------------------------------
-    # SENARYO 1: Görev zaten var AMA daha önce ekler (EYP) yüklenmemişti, şimdi EYP indi!
-    # -------------------------------------------------------------------------
-    # Önceki turda e-postası gönderilip TickTick'te geç oluşan "📎 EYP ekleri" görevi varsa şimdi bağlanır
-    if existing_task and barcode:
-        st_ek = get_barcode_state(barcode) or {}
-        if st_ek.get("ek_gonderildi") and not st_ek.get("ek_gorevi"):
-            bekleyen = kimlige_gore_bul("EK", barkod=barcode)
-            if bekleyen:
-                ek_pid0 = existing_task.get("projectId") or project_id
-                if bekleyen.get("parentId") != existing_task["id"]:
-                    tt_post(f"{CONFIG['TICKTICK_API_BASE']}/task/{bekleyen['id']}",
-                            {"id": bekleyen["id"], "projectId": ek_pid0, "parentId": existing_task["id"]}, what="ek alt görevi bağlama")
-                update_barcode_state(barcode, existing_task["id"], has_eyp=True, project_id=ek_pid0, ek_gorevi=bekleyen["id"])
-                print("   🔗 Önceki turda gönderilen ekler görevin altına bağlandı.")
-    has_real_attachment = gercek_ek_var(existing_task, barcode) if existing_task else False
-    if existing_task and extracted_paths and not has_real_attachment:
-        # ESKİ DAVRANIŞ: ekler için görevi e-postayla YENİDEN açıp eskisini siliyordu -> kullanıcının alt
-        # görevleri, hatırlatmaları, yorumları, kendi kurduğu üst/alt düzeni kayboluyordu.
-        # YENİ: kullanıcının görevine HİÇ dokunulmaz; EYP dosyaları onun altına "📎 EYP ekleri" alt görevi
-        # olarak eklenir (TickTick'e dosya ancak e-postayla yüklenebiliyor).
-        print(f"   📎 Sonradan İndirilen EYP Tespit Edildi! Ekler, mevcut görevin ALTINA ekleniyor ({court} - {esas_no})...")
-        ek_pid = existing_task.get("projectId") or project_id
-        ek_kimlik = kimlik.satir("EK", mahkeme=court, esas=esas_no, barkod=barcode)
-
-        def _ek_gorevini_bagla(ek):
-            if ek.get("parentId") != existing_task["id"]:
-                tt_post(f"{CONFIG['TICKTICK_API_BASE']}/task/{ek['id']}",
-                        {"id": ek["id"], "projectId": ek_pid, "parentId": existing_task["id"]}, what="ek alt görevi bağlama")
-            update_barcode_state(barcode, existing_task["id"], has_eyp=True, project_id=ek_pid, ek_gorevi=ek["id"])
-
-        # Daha önce gönderilmiş ama henüz bağlanmamış ek görevi var mı?
-        onceki = kimlige_gore_bul("EK", barkod=barcode) if barcode else None
-        if onceki:
-            _ek_gorevini_bagla(onceki)
-            print("   🔗 Önceki ek görevi bulunup mevcut görevin altına bağlandı.")
-            return existing_task["id"], False, "updated"
-
-        list_tag = f" ~{list_name}" if list_name and list_name != "Inbox" else ""
-        ek_konu = f"📎 EYP ekleri - {court} - {esas_no} Esas{list_tag}"
-        ek_govde = (ek_kimlik + "\n\n📎 Bu alt görev, üstteki tebligatın EYP paketinden çıkan evrakları taşır.\n"
-                    "Asıl iş üst görevde; bu görevi tamamlayabilir ya da silebilirsiniz.\n")
-        known_ids = {t["id"] for t in tum_aktif_gorevler(force=True)}
-        sent = send_task_via_email(ek_konu, ek_govde, extracted_paths)
-        if sent and barcode:
-            update_barcode_state(barcode, existing_task["id"], has_eyp=True, project_id=ek_pid, ek_gonderildi=time.time())
-        if sent:
-            print("   ⏳ TickTick ekleri işliyor (en çok 70 sn)...")
-            for _ in range(14):
-                time.sleep(5)
-                for ct in tum_aktif_gorevler(force=True):
-                    if ct["id"] not in known_ids and kimlik.oku(ct.get("content") or "").get("tur") == "EK" \
-                            and kimlik.oku(ct.get("content") or "").get("barkod") == barcode:
-                        _ek_gorevini_bagla(ct)
-                        print("   ✅ Ekler mevcut görevin altına bağlandı (başlık, alt görevler, düzen korunuyor).")
-                        return existing_task["id"], False, "updated"
-            print("   ⏳ E-posta TickTick'e ulaştı; ek görevi gelince bir sonraki turda bağlanacak.")
-        # Mevcut görevin tarihlerini/etiketlerini/kimliğini koru-düzelt (başlığa, üste, alt görevlere dokunmadan)
-        eski_icerik = existing_task.get("content") or ""
-        update_task_details(existing_task["id"], project_id, parent_id, deadlines["start_iso"], target_due_iso,
-                            etiket_birlestir(existing_task.get("tags"), tags), title=None,
-                            content=None if kimlik.var_mi(eski_icerik) else kimlik.ekle(eski_icerik, kimlik_s))
-        return existing_task["id"], False, "updated"
-
-    # -------------------------------------------------------------------------
-    # SENARYO 2: Görev zaten mevcut -> Yasal süreyi, etiketleri ve parent'ı doğrula/düzelt (Başlığı ASLA EZME!)
-    # -------------------------------------------------------------------------
-    if existing_task:
-        # KULLANICI KURALI: Kullanıcının elle girdiği veya düzenlediği görev başlığı (title) ASLA ezilmez (title=None)!
-        # Etiketler: kullanıcının eklediği etiketler korunur. Öncelik: kullanıcının değiştirdiği korunur.
-        # Not: kimlik satırı yoksa en üste eklenir (esas no/mahkeme başlık değişse de görevde kalır).
-        eski_icerik = existing_task.get("content") or ""
-        update_task_details(existing_task["id"], project_id, parent_id, deadlines["start_iso"], target_due_iso,
-                            etiket_birlestir(existing_task.get("tags"), tags), title=None,
-                            content=None if kimlik.var_mi(eski_icerik) else kimlik.ekle(eski_icerik, kimlik_s))
-        update_barcode_state(barcode, existing_task["id"], has_eyp=has_real_attachment, project_id=project_id)
-        return existing_task["id"], False, "updated"
-
-    # -------------------------------------------------------------------------
-    # SENARYO 3: YEPYENİ Görev ve EYP Ekleri Mevcut -> Mail ile EK YÜKLE
-    # -------------------------------------------------------------------------
     guard_entry = {
         "title": title,
         "projectId": project_id,
@@ -1105,11 +1323,11 @@ def create_or_update_uets_subtask(tebligat, project_id, parent_id, client_tag=""
         clean_email_subj = f"📨 TEBLİGAT - {court} - {esas_no} Esas{list_tag} #uets !high"
         if raw_tag:
             clean_email_subj += f" #{raw_tag}"
-            
+
         proj_tasks = get_project_tasks_live(project_id, force_refresh=True)
         inbox_tasks = get_project_tasks_live(PROJECT_IDS.get("Inbox", "inbox"), force_refresh=True)
         known_ids = {t["id"] for t in (proj_tasks + inbox_tasks)}
-        
+
         sent = send_task_via_email(clean_email_subj, content, extracted_paths)
         if sent and barcode:
             update_barcode_state(barcode, "pending_email", has_eyp=True, project_id=project_id, ek_gonderildi=time.time())
@@ -1125,7 +1343,7 @@ def create_or_update_uets_subtask(tebligat, project_id, parent_id, client_tag=""
                         break
                 if new_task:
                     break
-                    
+
             if new_task:
                 update_task_details(new_task["id"], project_id, parent_id, deadlines["start_iso"], target_due_iso, tags, title=title, priority=5)
                 update_barcode_state(barcode, new_task["id"], has_eyp=True, project_id=project_id)
@@ -1135,15 +1353,12 @@ def create_or_update_uets_subtask(tebligat, project_id, parent_id, client_tag=""
                 update_barcode_state(barcode, "pending_email", has_eyp=True, project_id=project_id)
                 return "pending_email", True, "new"
         else:
-            # v4.9.3: e-posta gönderilemedi (ayar eksik / SMTP hatası). Eskiden görev 6 saat HİÇ açılmıyordu
-            # (yasal süre riski). Artık görev hemen API ile eksiz açılır; ekler sonraki turda (SENARYO 1) eklenir.
+            # v4.9.3: e-posta gönderilemedi -> yasal süre kaçmasın diye REST API ile hemen aç; ek sonra tamamlanır
             force = True
 
     # -------------------------------------------------------------------------
     # SENARYO 4: Henüz EYP inmemiş -> KULLANICI KURALI / ZORLA EKLEME
     # -------------------------------------------------------------------------
-    # Güvenlik ağı: EYP indirilemiyorsa (UETS oturumu, ağ, portal değişikliği...) yasal süre görevi HİÇ açılmıyordu.
-    # Tebligatın gelişinden EYP_BEKLEME_SAAT (varsayılan 6) saat geçtiyse görev eksiz açılır, ek sonra eklenir.
     if not force:
         try:
             bekleme = float(CONFIG.get("EYP_BEKLEME_SAAT", 6))
@@ -1157,12 +1372,14 @@ def create_or_update_uets_subtask(tebligat, project_id, parent_id, client_tag=""
             pass
 
     if force:
-        print(f"   ⚡ EYP henüz yerel arşivde olmasa da kullanıcı/sistem talebiyle görev REST API ile açılıyor ({court} - {esas_no})...")
+        print(f"   ⚡ Görev REST API ile açılıyor ({court} - {esas_no})...")
+        not_ek = "\n\n⚠️ **NOT:** EYP ekleri yerel diskte hazır; SMTP düzeltilince otomatik yüklenecektir." if extracted_paths else \
+                 "\n\n⚠️ **NOT:** EYP ekleri henüz indirilmedi. UETS'den indirildiğinde ekler otomatik yüklenecektir."
         created_task = create_task_direct_api(
             title=title,
             project_id=project_id,
             parent_id=parent_id,
-            content=content + "\n\n⚠️ **NOT:** EYP ekleri henüz indirilmedi. UETS'den indirildiğinde ekler otomatik yüklenecektir.",
+            content=content + not_ek,
             start_iso=deadlines["start_iso"],
             due_iso=target_due_iso,
             tags=tags,
@@ -1422,19 +1639,53 @@ def create_or_update_durusma_subtask(court, esas_no, project_id, parent_id, hear
 
     return None, False
 
+def _gorev_notlarini_birlestir(master, duplicates):
+    """Mükerrer kopyalardaki ekstra not satırlarını, etiketleri, kimliği ve parentId'yi ana göreve birleştirir."""
+    master_content = master.get("content") or ""
+    master_tags = list(master.get("tags") or [])
+    extra_lines = []
+    parent_from_dup = None
+
+    for d in duplicates:
+        d_content = d.get("content") or ""
+        for tg in d.get("tags") or []:
+            if tg not in master_tags:
+                master_tags.append(tg)
+        if not master.get("parentId") and d.get("parentId") and d.get("projectId") == master.get("projectId"):
+            parent_from_dup = d["parentId"]
+        if not kimlik.var_mi(master_content) and kimlik.var_mi(d_content):
+            d_k = kimlik.oku(d_content)
+            master_content = kimlik.ekle(
+                master_content,
+                kimlik.satir(d_k.get("tur", "TEBLİGAT"), mahkeme=d_k.get("mahkeme", ""), esas=d_k.get("esas", ""),
+                             barkod=d_k.get("barkod", ""), uets_no=d_k.get("uets_no", ""),
+                             durusma=d_k.get("durusma", ""), gonderen=d_k.get("gonderen", ""), konu=d_k.get("konu", "")),
+            )
+        for line in d_content.splitlines():
+            l_str = line.strip()
+            if l_str and "YENİ ELEKTRONİK TEBLİGAT" not in l_str and not kimlik.var_mi(l_str) and \
+               "- **Merci:**" not in l_str and "- **Barkod:**" not in l_str and \
+               "### YAPILACAK İŞLEM" not in l_str and l_str not in master_content and l_str not in extra_lines:
+                extra_lines.append(l_str)
+
+    if extra_lines:
+        master_content += "\n\n📌 **BİRLEŞTİRİLEN EK NOTLAR (Mükerrer Görevden):**\n" + "\n".join(extra_lines)
+    return master_content, master_tags, parent_from_dup
+
+
 def clean_and_merge_duplicates():
     """
-    Tüm projelerdeki (ve Inbox'taki) mükerrer görevleri tarar, elle girilmiş notları birleştirir,
-    bozulmuş başlık ve süreleri düzeltir, fazlalıkları siler.
+    Tüm projelerdeki (ve Inbox'taki) aktif ve kapalı/yapılmayacak arası mükerrer görevleri tarar,
+    elle girilmiş notları ve etiketleri birleştirir, bozulmuş başlık ve süreleri düzeltir, fazlalıkları siler.
     """
     print("🧹 TickTick mükerrer görev taraması ve birleştirme başlıyor...")
     birlestirilen = 0
     silinen = 0
-    
+
     all_projects = list(PROJECT_IDS.items())
     all_tasks = []
     seen_pids = set()
-    
+
     for pname, pid in all_projects:
         if pid in seen_pids:
             continue
@@ -1444,16 +1695,27 @@ def clean_and_merge_duplicates():
             t["_list_name"] = pname
             t["_actual_pid"] = pid
             all_tasks.append(t)
-            
+
+    # Çapraz durum kontrolü: kapalı (Tamamlandı / Yapılmayacak) bir görev barkod/uets_no ile zaten varsa
+    # aynı barkodlu açık kopyayı kapalı göreve birleştirip sil (alt görevi yoksa).
+    closed_by_key = {}
+    for ct in get_completed_tasks_live():
+        ck = kimlik.oku(ct.get("content") or "")
+        cb = ck.get("barkod") or extract_barcode_from_text(ct.get("content") or "") or extract_barcode_from_text(ct.get("title") or "")
+        if cb:
+            closed_by_key[f"BAR_{cb}"] = ct
+        elif ck.get("uets_no"):
+            closed_by_key[f"UETS_{ck['uets_no']}"] = ct
+
     groups = {}
     for t in all_tasks:
         if t.get("status", 0) != 0:
             continue
-            
+
         title = t.get("title") or ""
         content = t.get("content") or ""
         tags = t.get("tags") or []
-        
+
         # Tür ve dosya bilgisi önce KİMLİK satırından okunur: kullanıcı başlığı değiştirse de görev tanınır.
         k = kimlik.oku(content)
         if k:
@@ -1488,14 +1750,46 @@ def clean_and_merge_duplicates():
             due_str = m_due.group(0) if m_due else ((t.get("dueDate") or "")[:10])
             if due_str:
                 group_key = f"ESAS_{esas_no}_{due_str}_{t.get('projectId')}"
-            
+
+        if group_key and group_key not in closed_by_key and barcode:
+            st = get_barcode_state(barcode) or {}
+            if st.get("task_id") and st.get("project_id") and st["task_id"] != t.get("id"):
+                t_closed = gorev_getir(st["project_id"], st["task_id"])
+                if t_closed and t_closed.get("status", 0) != 0:
+                    closed_by_key[group_key] = t_closed
+
         if group_key:
             groups.setdefault(group_key, []).append(t)
-            
+
     for g_key, dup_list in groups.items():
+        if g_key in closed_by_key:
+            closed_master = closed_by_key[g_key]
+            m_content, m_tags, p_dup = _gorev_notlarini_birlestir(closed_master, dup_list)
+            m_tags = normalize_tags(m_tags, is_uets=True)
+            update_task_details(
+                closed_master["id"],
+                closed_master.get("projectId"),
+                p_dup if not closed_master.get("parentId") else None,
+                tags=m_tags if sorted(m_tags) != sorted(closed_master.get("tags") or []) else None,
+                content=m_content if m_content != (closed_master.get("content") or "") else None,
+            )
+            for d in dup_list:
+                if d.get("childIds"):
+                    print(f"   🛡️ Açık kopya silinmedi (alt görevleri var, kapalı kopya mevcut): {(d.get('title') or '')[:60]}")
+                    continue
+                try:
+                    del_resp = requests.delete(f"{CONFIG['TICKTICK_API_BASE']}/project/{d['projectId']}/task/{d['id']}",
+                                               headers=get_ticktick_headers(), timeout=8)
+                    if del_resp.status_code == 200:
+                        silinen += 1
+                except Exception as e:
+                    print(f"Silme hatası ({d['id']}): {e}")
+            birlestirilen += 1
+            continue
+
         if len(dup_list) <= 1:
             continue
-            
+
         def score(x):
             cnt = x.get("content") or ""
             s = x.get("startDate") or ""
@@ -1512,7 +1806,7 @@ def clean_and_merge_duplicates():
                 sc += 400
             sc += len(cnt)
             return sc
-            
+
         dup_list.sort(key=score, reverse=True)
         master = dup_list[0]
         duplicates = dup_list[1:]
@@ -1523,28 +1817,13 @@ def clean_and_merge_duplicates():
         if ozel:
             ozel.sort(key=lambda x: x.get("modifiedTime") or "", reverse=True)
             ozel_baslik = ozel[0].get("title")
-        
-        master_content = master.get("content") or ""
-        master_tags = list(master.get("tags") or [])
-        extra_lines = []
-        
-        for d in duplicates:
-            d_content = d.get("content") or ""
-            for tg in d.get("tags") or []:
-                if tg not in master_tags:
-                    master_tags.append(tg)
-                    
-            if not master.get("parentId") and d.get("parentId") and d.get("projectId") == master.get("projectId"):
-                master["parentId"] = d["parentId"]
-                master["_ust_kopyadan"] = True
 
-            for line in d_content.splitlines():
-                l_str = line.strip()
-                if l_str and "YENİ ELEKTRONİK TEBLİGAT" not in l_str and not kimlik.var_mi(l_str) and \
-                   "- **Merci:**" not in l_str and "- **Barkod:**" not in l_str and \
-                   "### YAPILACAK İŞLEM" not in l_str and l_str not in master_content:
-                    extra_lines.append(l_str)
-                    
+        master_content, master_tags, parent_from_dup = _gorev_notlarini_birlestir(master, duplicates)
+        if parent_from_dup:
+            master["parentId"] = parent_from_dup
+            master["_ust_kopyadan"] = True
+
+        for d in duplicates:
             if d.get("childIds"):
                 print(f"   🛡️ Mükerrer silinmedi (alt görevleri var): {(d.get('title') or '')[:60]}")
                 continue
@@ -1555,15 +1834,12 @@ def clean_and_merge_duplicates():
                     silinen += 1
             except Exception as e:
                 print(f"Silme hatası ({d['id']}): {e}")
-                
-        if extra_lines:
-            master_content += "\n\n📌 **BİRLEŞTİRİLEN EK NOTLAR (Mükerrer Görevden):**\n" + "\n".join(extra_lines)
-            
+
         is_tebligat = (master.get("title") or "").startswith("📨") or "TEBLİGAT" in (master.get("title") or "").upper()
         master_tags = normalize_tags(master_tags, is_uets=True if is_tebligat else False)
         if not is_tebligat:
             master_tags = [tg for tg in master_tags if tg != "uets"]
-            
+
         try:
             up_url = f"{CONFIG['TICKTICK_API_BASE']}/task/{master['id']}"
             update_payload = {
@@ -1587,12 +1863,12 @@ def clean_and_merge_duplicates():
                 if date_to_use:
                     m_fixed += f" (Son Gün: {date_to_use})"
                 update_payload["title"] = m_fixed
-                
+
             requests.post(up_url, headers=get_ticktick_headers(), json=update_payload, timeout=8)
             birlestirilen += 1
         except Exception:
             pass
-            
+
     try:
         d_b, d_s = durusma_mukerrerlerini_birlestir()
         birlestirilen += d_b
@@ -1604,12 +1880,13 @@ def clean_and_merge_duplicates():
 
 def clean_completed_duplicates(max_passes=5):
     """
-    Tamamlanmış görevler arasındaki mükerrer tebligat, duruşma ve aynı gün tamamlanan mükerrer görevleri temizler.
+    Tamamlanmış/yapılmayacak görevler arasındaki mükerrer tebligat, duruşma ve aynı gün tamamlanan
+    görevleri not, etiket, kimlik ve üst görev bağını ana göreve birleştirerek temizler.
     """
     print("\n🧹 TickTick tamamlanmış görevler mükerrer taraması ve temizliği başlıyor...")
     headers = get_ticktick_headers()
     base = CONFIG["TICKTICK_API_BASE"]
-    
+
     def normalize_date(d_str):
         if not d_str: return ""
         m = re.search(r"(\d{2})[./](\d{2})[./](\d{4})", d_str)
@@ -1621,20 +1898,20 @@ def clean_completed_duplicates(max_passes=5):
         return ""
 
     total_deleted = 0
-    
+
     for pass_num in range(1, max_passes + 1):
         try:
-            r = requests.post(f"{base}/task/completed", headers=headers, json={}, timeout=15)
-            if r.status_code != 200:
+            tasks = get_completed_tasks_live(force_refresh=True)
+            if not tasks:
                 break
-            tasks = r.json()
         except Exception as e:
             print(f"⚠️ Tamamlanmış görevler çekilemedi: {e}")
             break
-            
+
         to_delete = []
+        masters_to_merge = {}
         seen_ids = set()
-        
+
         # 1. Tebligat Mükerrerleri
         teb_groups = {}
         for t in tasks:
@@ -1643,36 +1920,39 @@ def clean_completed_duplicates(max_passes=5):
             tags = t.get("tags") or []
             if not ("📨" in title or "TEBLİGAT" in title.upper() or "uets" in tags):
                 continue
-            esas = extract_esas_from_text(title) or extract_esas_from_text(cnt)
-            bar = extract_barcode_from_text(cnt) or extract_barcode_from_text(title)
-            court = ""
-            if " - " in title:
+            k_t = kimlik.oku(cnt)
+            esas = k_t.get("esas") or extract_esas_from_text(title) or extract_esas_from_text(cnt)
+            bar = k_t.get("barkod") or extract_barcode_from_text(cnt) or extract_barcode_from_text(title)
+            court = clean_text(k_t.get("mahkeme", ""))
+            if not court and " - " in title:
                 parts = title.split(" - ")
                 if len(parts) >= 2:
                     court = clean_text(parts[1].split("(")[0])
             m_due = re.search(r"\(Son Gün:[^\)]*\)", title)
             due_str = m_due.group(0) if m_due else ((t.get("dueDate") or "")[:10])
-            # Barkod varsa KESİNLİKLE barkoda göre grupla; farklı barkodları asla birleştirme!
-            key = f"BAR_{bar}" if bar else (f"{court}_{esas}_{due_str}" if (esas and court and due_str) else None)
+            key = f"BAR_{bar}" if bar else (f"UETS_{k_t['uets_no']}" if k_t.get("uets_no") else (f"{court}_{esas}_{due_str}" if (esas and court and due_str) else None))
             if key:
                 teb_groups.setdefault(key, []).append(t)
-                
+
         for k, group in teb_groups.items():
             if len(group) > 1:
                 def score(x):
                     sc = 0
                     c = x.get("content") or ""
+                    if x.get("childIds"): sc += 100000
                     if "![file]" in c: sc += 10000
                     if x.get("parentId"): sc += 500
                     sc += len(c)
                     return sc
                 group.sort(key=score, reverse=True)
                 master = group[0]
-                for dup in group[1:]:
+                dups = group[1:]
+                masters_to_merge[master["id"]] = (master, dups, True)
+                for dup in dups:
                     if dup["id"] not in seen_ids:
                         seen_ids.add(dup["id"])
                         to_delete.append((dup, master, f"Tebligat mükerreri ({k})"))
-                        
+
         # 2. Duruşma Mükerrerleri
         hearing_groups = {}
         for t in tasks:
@@ -1689,23 +1969,26 @@ def clean_completed_duplicates(max_passes=5):
             if esas and court and h_date:
                 key = f"{court}_{esas}_{h_date}"
                 hearing_groups.setdefault(key, []).append(t)
-                
+
         for k, group in hearing_groups.items():
             if len(group) > 1:
                 def score(x):
                     sc = 0
                     tit = x.get("title") or ""
+                    if x.get("childIds"): sc += 100000
                     if re.search(r"\d{2}:\d{2}", tit): sc += 500
                     if x.get("parentId"): sc += 200
                     sc += len(x.get("content") or "")
                     return sc
                 group.sort(key=score, reverse=True)
                 master = group[0]
-                for dup in group[1:]:
+                dups = group[1:]
+                masters_to_merge[master["id"]] = (master, dups, False)
+                for dup in dups:
                     if dup["id"] not in seen_ids:
                         seen_ids.add(dup["id"])
                         to_delete.append((dup, master, f"Duruşma mükerreri ({k})"))
-                        
+
         # 3. Aynı projede aynı gün tamamlanan birebir aynı görevler
         identical_groups = {}
         for t in tasks:
@@ -1718,19 +2001,34 @@ def clean_completed_duplicates(max_passes=5):
             c_time = (t.get("completedTime") or "")[:10]
             key = f"{pid}_{title}_{c_time}"
             identical_groups.setdefault(key, []).append(t)
-            
+
         for k, group in identical_groups.items():
             if len(group) > 1:
-                group.sort(key=lambda x: (len(x.get("content") or ""), 1 if x.get("parentId") else 0), reverse=True)
+                group.sort(key=lambda x: (1 if x.get("childIds") else 0, len(x.get("content") or ""), 1 if x.get("parentId") else 0), reverse=True)
                 master = group[0]
-                for dup in group[1:]:
+                dups = group[1:]
+                masters_to_merge[master["id"]] = (master, dups, False)
+                for dup in dups:
                     if dup["id"] not in seen_ids:
                         seen_ids.add(dup["id"])
                         to_delete.append((dup, master, f"Aynı gün mükerrer ({k[:40]})"))
-                        
+
         if not to_delete:
             break
-            
+
+        for mid, (master, dups, is_teb) in masters_to_merge.items():
+            m_content, m_tags, p_dup = _gorev_notlarini_birlestir(master, dups)
+            if is_teb:
+                m_tags = normalize_tags(m_tags, is_uets=True)
+            if m_content != (master.get("content") or "") or sorted(m_tags) != sorted(master.get("tags") or []) or p_dup:
+                update_task_details(
+                    master["id"],
+                    master.get("projectId"),
+                    p_dup if not master.get("parentId") else None,
+                    tags=m_tags if sorted(m_tags) != sorted(master.get("tags") or []) else None,
+                    content=m_content if m_content != (master.get("content") or "") else None,
+                )
+
         silinecek_var = False
         for dup, master, reason in to_delete:
             d_pid = dup.get("projectId")
@@ -1743,12 +2041,14 @@ def clean_completed_duplicates(max_passes=5):
             try:
                 del_r = requests.delete(f"{base}/project/{d_pid}/task/{d_id}", headers=headers, timeout=8)
                 if del_r.status_code == 200:
-                    print(f"   🗑️ Silindi (Tamamlanmış Mükerrer): \"{dup.get('title')[:50]}\" ({reason})")
+                    print(f"   🗑️ Silindi (Tamamlanmış Mükerrer): \"{(dup.get('title') or '')[:50]}\" ({reason})")
                     total_deleted += 1
             except Exception as e:
                 print(f"   ⚠️ Silme hatası ({d_id}): {e}")
             time.sleep(0.15)
-            
+        if not silinecek_var:
+            break
+
     print(f"✅ Tamamlanmış mükerrer temizliği bitti: Toplam {total_deleted} gereksiz kopya silindi.")
     return total_deleted
 

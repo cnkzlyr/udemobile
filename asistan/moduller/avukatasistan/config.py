@@ -158,11 +158,15 @@ CONFIG = {
     "TELEGRAM_BOT_TOKEN": _gizli("TELEGRAM_BOT_TOKEN"),
     "TELEGRAM_CHAT_ID": _gizli("TELEGRAM_CHAT_ID"),
 
-    # Gmail UETS Doğrulama (OTP) IMAP Ayarları
+    # Gmail UETS Doğrulama (OTP) IMAP & TickTick SMTP Ayarları
     "GMAIL_USER": _gizli("GMAIL_USER"),
     "TICKTICK_EMAIL": _gizli("TICKTICK_EMAIL"),  # TickTick'e e-postayla görev ekleme adresi (todo+...@mail.ticktick.com)
     "GMAIL_APP_PASS": _gizli("GMAIL_APP_PASS"),
     "GMAIL_UETS_LABEL": '"UETS Giris&Ayc- Kodu"',  # 'UETS Giriş Kodu' etiketi (RFC 3501 UTF-7)
+    "SMTP_HOST": _gizli("SMTP_HOST", "smtp.gmail.com"),
+    "SMTP_PORT": int(_gizli("SMTP_PORT", "465") or "465"),
+    "SMTP_USER": _gizli("SMTP_USER") or _gizli("GMAIL_USER"),
+    "SMTP_PASS": _gizli("SMTP_PASS") or _gizli("GMAIL_APP_PASS"),
 
     # UETS Giriş Bilgileri
     "UETS_TCKN": _gizli("UETS_TCKN"),

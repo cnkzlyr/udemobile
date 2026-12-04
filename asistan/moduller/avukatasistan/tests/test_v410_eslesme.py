@@ -74,7 +74,11 @@ def test_evrak_basina_gorev_acilmaz_toplu_liste(monkeypatch):
 def test_eski_evraka_sahte_son_gun_yazilmaz():
     import sys as _s
     from pathlib import Path as _P
-    _s.path.insert(0, str(_P(__file__).resolve().parents[3]))
+    kok = _P(__file__).resolve().parents[3]
+    if not (kok / "entegrasyon.py").exists():
+        import pytest
+        pytest.skip("CanEditor entegrasyon modülü bağımsız avukatasistan deposunda bulunmaz")
+    _s.path.insert(0, str(kok))
     import entegrasyon
     assert entegrasyon._yasal_son_gun_iso("Kırıkkale 3. Asliye Hukuk", True, "2021-02-18") == ""
     import datetime as _dt

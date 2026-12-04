@@ -6,7 +6,6 @@ Tebligatlar CSV, EYP Paketleri, Notion ve TickTick Entegrasyonu
 """
 
 # Android (Termux'suz): gömülü glibc ad çözümleyemez → bağımsız DNS çözücüyü bu süreçte de kur
-# (sitecustomize'a güvenmeden; v4.4.0'da nöbetçi "Temporary failure in name resolution" veriyordu)
 if __import__("os").environ.get("CANASISTAN_ANDROID") == "1":
     try:
         import sys as _s, pathlib as _p
@@ -208,7 +207,7 @@ def run_synchronization(csv_path=None, force=False):
     print(f"   ↳ Notion'da {len(cases)} adet aktif dosya yüklendi.")
     
     # 5. Tebligatları TickTick ve Notion'a Aktar
-    from ticktick_sync import find_existing_tebligat_in_completed, find_existing_tebligat_in_active
+    from ticktick_sync import find_existing_tebligat_closed, find_existing_tebligat_in_active, gercek_ek_var
     yeni_eklenen = 0
     guncellenen = 0
     
@@ -243,31 +242,25 @@ def run_synchronization(csv_path=None, force=False):
                 print(f"   ⚠️ Esas nosuz tebligat işlenemedi ({item.get('konu_raw') or court}): {e_esassiz}")
             continue
 
-        # -------------------------------------------------------------
-        # HIZLI ÖN KONTROL: Kapatılmış / Yapılmayacak / Tamamlanmış ise atla (Tarih & Barkod Doğrulamalı)
-        # -------------------------------------------------------------
-        comp_task = find_existing_tebligat_in_completed(barcode, esas_no, court, deadlines=deadlines)
-        if comp_task:
-            c_lbl = "Tamamlandı" if comp_task.get("status") == 2 else "Yapılmayacak"
-            print(f"\n📨 {court} - {esas_no} Esas (Barkod: {barcode}):")
-            print(f"   🛡️ Bu tebligat daha önce '{c_lbl}' olarak kapatılmış. Yeniden açılmadı.")
-            continue
-            
-        print(f"\n📨 İşleniyor: {court} - {esas_no} Esas (Barkod: {barcode})")
-        
-        # -------------------------------------------------------------
-        # EYP Evraklarını YALNIZCA GEREKTİĞİNDE Ayıkla (Yeni veya eksik ekli görevler için)
-        # -------------------------------------------------------------
         list_name = determine_list(court, gonderen=item.get("gonderen", ""))
         project_id = PROJECT_IDS.get(list_name) or PROJECT_IDS["Inbox"]
-        
-        existing_t, _ = find_existing_tebligat_in_active(barcode, esas_no, court, project_id, deadlines=deadlines)
-        from state_manager import get_barcode_state
-        b_st = get_barcode_state(barcode) if barcode else {}
-        from ticktick_sync import gercek_ek_var
-        has_att = gercek_ek_var(existing_t, barcode) if existing_t else False
-        
-        if item.get("eyp_path") and (not existing_t or not has_att):
+
+        # Kapalı (Tamamlandı / Yapılmayacak) veya Aktif görev kontrolü — ikisinde de eksikler tamamlanır!
+        comp_task = find_existing_tebligat_closed(
+            barcode, esas_no, court, project_id=project_id, deadlines=deadlines, uets_no=item.get("uets_no", "")
+        )
+        existing_t = None
+        if not comp_task:
+            existing_t, _ = find_existing_tebligat_in_active(barcode, esas_no, court, project_id, deadlines=deadlines)
+        target_task = comp_task or existing_t
+        print(f"\n📨 İşleniyor: {court} - {esas_no} Esas (Barkod: {barcode})")
+
+        # -------------------------------------------------------------
+        # EYP Evraklarını Ayıkla (Yeni görevler VEYA eki/tarafı eksik açık/kapalı görevler için)
+        # -------------------------------------------------------------
+        has_att = gercek_ek_var(target_task, barcode) if target_task else False
+        needs_parties = (target_task is None) or ("TARAFLAR:" not in (target_task.get("content") or ""))
+        if item.get("eyp_path") and (not target_task or not has_att or needs_parties):
             full_eyp = parse_eyp_file(item["eyp_path"], extract_files=True)
             if full_eyp:
                 item["documents"] = full_eyp.get("documents", [])
@@ -323,7 +316,9 @@ def run_synchronization(csv_path=None, force=False):
         is_cmk = (notion_case.get("is_cmk", False) if notion_case else False) or "cmk" in (client_tag or "").lower() or any(k in court.lower() for k in ["ceza", "soruşturma", "ağır ceza", "asliye ceza"])
 
         # TickTick Proje ve Parent Görev Tespiti (Parent ile Subtask aynı listede garanti edilir)
-        parent_res = find_or_create_parent_task(court, esas_no, project_id, client_tag, notion_url)
+        parent_res = find_or_create_parent_task(
+            court, esas_no, project_id, client_tag, notion_url, parties=item.get("parties")
+        )
         parent_id = parent_res[0] if isinstance(parent_res, (tuple, list)) else parent_res
         if isinstance(parent_res, (tuple, list)) and len(parent_res) > 1 and parent_res[1]:
             project_id = parent_res[1]
@@ -543,13 +538,7 @@ def _main(args):
         from uets_downloader import login_and_download
         print("🤖 [KURAL]: UETS portalına bağlanılıyor, en güncel taze CSV ve eksik EYP paketleri indiriliyor...")
         try:
-            dis_surucu = None
-            if os.environ.get("CANASISTAN_ANDROID") == "1":
-                # Telefon (Termux'suz): Chrome yok → CanEditor'un gizli WebView'ı CDP ile Selenium gibi sürülür
-                from cdp_surucu import CdpSurucu
-                print("📱 Android: UETS, CanEditor'un gizli tarayıcısıyla açılıyor (Chrome gerekmez)...")
-                dis_surucu = CdpSurucu()
-            dl_csv = login_and_download(headless=args.headless, count=args.count, auto_sync=False, external_driver=dis_surucu)
+            dl_csv = login_and_download(headless=args.headless, count=args.count, auto_sync=False)
             if dl_csv and isinstance(dl_csv, str) and os.path.exists(dl_csv):
                 active_csv = dl_csv
         except Exception as dl_err:

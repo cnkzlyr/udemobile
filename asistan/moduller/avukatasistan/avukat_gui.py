@@ -413,7 +413,9 @@ class AvukatGuiApp:
             sys.stderr = redirector
             try:
                 from uets_downloader import login_and_download
-                dl_csv = login_and_download(headless=True, auto_sync=True)
+                # Varsayilan arka plan (headless); sorun ayiklamak icin UETS_GORUNUR=1
+                gorunur = os.environ.get("UETS_GORUNUR", "") == "1"
+                dl_csv = login_and_download(headless=not gorunur, auto_sync=True)
                 self.log(f"\n🎉 UETS İşlemi tamamlandı: {dl_csv}")
             except Exception as e:
                 self.log(f"\n⚠️ UETS indirme hatası: {e}")

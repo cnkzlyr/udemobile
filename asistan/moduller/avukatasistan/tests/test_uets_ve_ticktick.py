@@ -3,7 +3,7 @@
 Çalıştırma: python3 -m unittest discover -s tests"""
 import io, json, os, sys, tempfile, threading, unittest, zipfile
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from datetime import datetime
+from datetime import datetime, timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ["AVUKAT_ENV_TASIMA"] = "0"   # testler gerçek gizli bilgileri taşımaz/okumaz
@@ -15,7 +15,8 @@ os.environ.setdefault("ISLEM_GUNLUGU", "0")
 import uets_api  # noqa: E402
 from config import TZ_TURKEY  # noqa: E402
 
-TS = int(datetime(2026, 11, 2, 10, 51, tzinfo=TZ_TURKEY).timestamp())
+_RECENT_DT = (datetime.now(TZ_TURKEY) - timedelta(days=2)).replace(hour=10, minute=51, second=0, microsecond=0)
+TS = int(_RECENT_DT.timestamp())
 MESAJLAR = [
     {"id": f"m{i}", "sender_name": "Konya 1. İş Mahkemesi", "status": "delivered", "size": 2048 + i,
      "subject": f"Konya 1. İş Mahkemesi [2022/{800 + i}] [Konya 1. İş Mahkemesi-50032184021{i:02d}-0-2022/{800 + i}]",
@@ -128,7 +129,7 @@ class UetsApiTest(unittest.TestCase):
         self.assertEqual(ogeler[0]["barcode"], "5003218402100")
         self.assertEqual(ogeler[0]["esas_no"], "2022/800")
         self.assertEqual(ogeler[0]["court"], "Konya 1. İş Mahkemesi")
-        self.assertEqual(ogeler[0]["deadlines"]["gelis_str"], "02.11.2026 10:51")
+        self.assertEqual(ogeler[0]["deadlines"]["gelis_str"], _RECENT_DT.strftime("%d.%m.%Y %H:%M"))
 
     def test_eyp_indir_ve_zip_dogrulama(self):
         s = uets_api._oturum("gecerli")
@@ -194,6 +195,134 @@ class EkKuraliTest(unittest.TestCase):
             finally:
                 if eski is not None:
                     state_manager.STATE_FILE = eski
+
+
+class ZenginlestirmeVeCorsTest(unittest.TestCase):
+    def test_tarayici_oturumu_cors_credentials_include_yok(self):
+        class _SahteDriver:
+            def __init__(self):
+                self.js = ""
+            def set_script_timeout(self, t): pass
+            def execute_async_script(self, js, *a):
+                self.js = js
+                return {"status": 200, "headers": {}, "b64": ""}
+        drv = _SahteDriver()
+        s = uets_api.TarayiciOturumu(drv, "tok")
+        r = s.get("https://api.etebligat.gov.tr/v1/messages")
+        self.assertEqual(r.status_code, 200)
+        self.assertNotIn("credentials: 'include'", drv.js)
+        self.assertIn("credentials: 'same-origin'", drv.js)
+
+    def test_kapali_ve_yapilmayacak_gorev_zenginlestirilir(self):
+        import ticktick_sync
+        from utils import calculate_deadlines
+        gonderilen = []
+        eski_post = ticktick_sync.tt_post
+        eski_getir = ticktick_sync.gorev_getir
+        eski_aktif = ticktick_sync.tum_aktif_gorevler
+        try:
+            ticktick_sync.tt_post = lambda url, payload, **kw: gonderilen.append((url, payload)) or payload
+            ticktick_sync.gorev_getir = lambda pid, tid: {"id": "p1", "projectId": pid}
+            ticktick_sync.tum_aktif_gorevler = lambda force=False: []
+            kapali_gorev = {
+                "id": "t_wontdo",
+                "projectId": "proj1",
+                "status": -1,  # Yapılmayacak
+                "title": "📨 TEBLİGAT - Konya 1. İş Mahkemesi - 2022/800 Esas (Son Gün: 18.12.2026)",
+                "content": "![file](x/ust.pdf)\n\n🔔 **YENİ ELEKTRONİK TEBLİGAT**",
+                "tags": ["uets"],
+                "parentId": None,
+            }
+            tebligat = {
+                "court": "Konya 1. İş Mahkemesi",
+                "esas_no": "2022/800",
+                "barcode": "5003218402100",
+                "uets_no": "m0",
+                "deadlines": calculate_deadlines(datetime(2026, 12, 1, 10, 0, tzinfo=TZ_TURKEY), court="Konya 1. İş Mahkemesi"),
+                "parties": [{"rol": "Davacı", "adi": "AHMET YILMAZ"}],
+                "documents": [],
+                "extracted_paths": [],
+            }
+            ticktick_sync._zenginlestir_tebligat_gorevi(
+                kapali_gorev, tebligat, "proj1", "p1", ["uets", "ahmetyilmaz"],
+                kapali_gorev["title"], notion_url="https://notion.so/x", list_name="İşMahkemesi"
+            )
+            self.assertEqual(len(gonderilen), 1)
+            payload = gonderilen[0][1]
+            self.assertNotIn("status", payload)  # Kapalı/yapılmayacak durumu korunur
+            self.assertEqual(payload.get("parentId"), "p1")
+            self.assertIn("5003218402100", payload.get("content", ""))
+            self.assertIn("TARAFLAR:", payload.get("content", ""))
+            self.assertIn("ahmetyilmaz", payload.get("tags", []))
+        finally:
+            ticktick_sync.tt_post = eski_post
+            ticktick_sync.gorev_getir = eski_getir
+            ticktick_sync.tum_aktif_gorevler = eski_aktif
+
+    def test_kapali_gorevde_eyp_eksikse_indirme_listesine_alinir(self):
+        import uets_downloader
+        import ticktick_sync
+        eski_closed = ticktick_sync.find_existing_tebligat_closed
+        eski_completed = ticktick_sync.get_completed_tasks_live
+        eski_active = ticktick_sync.find_existing_tebligat_in_active
+        try:
+            kapali_eksik = {
+                "id": "kap1",
+                "projectId": "p1",
+                "status": -1,
+                "title": "📨 TEBLİGAT - Ankara 2. İş - 2025/100 Esas",
+                "content": "📄 Esas: 2025/100 | Barkod: 5001112223334",  # EYP eki yok!
+            }
+            ticktick_sync.find_existing_tebligat_closed = lambda b, e, c, deadlines=None: kapali_eksik
+            ticktick_sync.get_completed_tasks_live = lambda force_refresh=True: [kapali_eksik]
+            ticktick_sync.find_existing_tebligat_in_active = lambda *a, **k: (None, None)
+            csv_items = [{
+                "barcode": "5001112223334",
+                "court": "Ankara 2. İş Mahkemesi",
+                "esas_no": "2025/100",
+                "deadlines": {},
+            }]
+            eksikler = uets_downloader.check_missing_tebligatlar_in_ticktick(csv_items, limit=1)
+            self.assertEqual(len(eksikler), 1)
+            self.assertEqual(eksikler[0][1]["barcode"], "5001112223334")
+        finally:
+            ticktick_sync.find_existing_tebligat_closed = eski_closed
+            ticktick_sync.get_completed_tasks_live = eski_completed
+            ticktick_sync.find_existing_tebligat_in_active = eski_active
+
+    def test_dava_karti_zenginlestirme_taraflari_ekler(self):
+        import ticktick_sync
+        gonderilen = []
+        eski_post = ticktick_sync.tt_post
+        eski_getir = ticktick_sync.gorev_getir
+        eski_aktif = ticktick_sync.tum_aktif_gorevler
+        try:
+            kart = {
+                "id": "parent1",
+                "projectId": "proj1",
+                "status": 0,
+                "title": "📁 Ankara 2. İş Mahkemesi - 2025/100 Esas",
+                "content": "📁 **DAVA DOSYA KARTI**",
+                "tags": ["uets"],
+            }
+            ticktick_sync.tt_post = lambda url, payload, **kw: gonderilen.append((url, payload)) or payload
+            ticktick_sync.gorev_getir = lambda pid, tid: dict(kart)
+            ticktick_sync.tum_aktif_gorevler = lambda force=False: [dict(kart)]
+            ticktick_sync._kart_zenginlestir(
+                kart, "Ankara 2. İş Mahkemesi", "2025/100", "proj1",
+                notion_url="https://notion.so/case1",
+                client_tag="velidemir",
+                parties=[{"rol": "Davalı", "adi": "VELİ DEMİR"}],
+            )
+            self.assertEqual(len(gonderilen), 1)
+            payload = gonderilen[0][1]
+            self.assertIn("VELİ DEMİR", payload.get("content", ""))
+            self.assertIn("https://notion.so/case1", payload.get("content", ""))
+            self.assertIn("velidemir", payload.get("tags", []))
+        finally:
+            ticktick_sync.tt_post = eski_post
+            ticktick_sync.gorev_getir = eski_getir
+            ticktick_sync.tum_aktif_gorevler = eski_aktif
 
 
 if __name__ == "__main__":

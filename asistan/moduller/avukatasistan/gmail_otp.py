@@ -138,8 +138,10 @@ def _klasorler(mail) -> list:
 
 def otp_oku(sonra_ts: float, kullanici: str, sifre: str, en_fazla_yas_sn: int = 240) -> tuple | None:
     """sonra_ts'den (en fazla en_fazla_yas_sn önce) sonra gelen, kullanılmamış UETS kodunu döndürür: (kod, kaynak)."""
+    SON_DURUM["auth_hata"] = False
     if not kullanici or not sifre:
-        _uyar("⚠️ Gmail adresi / uygulama şifresi girilmemiş: kod e-postadan okunamaz. Kodu CanEditor → Tebligatlar'dan elle girin.")
+        SON_DURUM["auth_hata"] = True
+        _uyar("⚠️ Gmail adresi / uygulama şifresi girilmemiş: kod e-postadan okunamaz. Terminal/Telegram'dan girin.")
         return None
     sifre = re.sub(r"\s+", "", str(sifre))
     try:
@@ -154,6 +156,7 @@ def otp_oku(sonra_ts: float, kullanici: str, sifre: str, en_fazla_yas_sn: int = 
         try:
             mail.login(kullanici, sifre)
         except imaplib.IMAP4.error as e:
+            SON_DURUM["auth_hata"] = True
             m = str(e)
             if "AUTHENTICATIONFAILED" in m or "Invalid credentials" in m:
                 uz = len(sifre)
@@ -161,7 +164,7 @@ def otp_oku(sonra_ts: float, kullanici: str, sifre: str, en_fazla_yas_sn: int = 
                       + (f"Girilen uygulama şifresi {uz} harf; Google uygulama şifreleri 16 harftir, bir harf eksik/fazla. "
                          if uz != 16 else "Uygulama şifresi bu hesaba ait değil ya da iptal edilmiş. ")
                       + "UETS giriş kodlarının GELDİĞİ Gmail hesabında (Google Hesabı → Güvenlik → Uygulama şifreleri) "
-                        "yeni şifre oluşturup o adresle birlikte Entegrasyonlar'a girin.")
+                        "yeni şifre oluşturup o adresle birlikte .env/Entegrasyonlar'a girin.")
             else:
                 _uyar(f"⚠️ Gmail girişi başarısız: {m[:150]} (Gmail ayarlarında IMAP açık olmalı).")
             return None

@@ -56,7 +56,12 @@ def tarayicidan_token(driver):
 
 def _oturum(token, user_agent=None):
     s = requests.Session()
-    s.headers.update({"Authorization": f"Bearer {token}", "Accept": "application/json"})
+    s.headers.update({
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/json, */*",
+        "Origin": "https://ptt.etebligat.gov.tr",
+        "Referer": "https://ptt.etebligat.gov.tr/",
+    })
     if user_agent:
         s.headers["User-Agent"] = user_agent
     return s
@@ -75,30 +80,49 @@ class _TarayiciYaniti:
 
 
 class TarayiciOturumu:
-    """İstekleri Python'dan değil, giriş yapılmış TARAYICININ İÇİNDEN (fetch) atar: portalın kendi çerezleri,
-    kökeni ve anahtarıyla. requests ile yapılan çağrı (çerez/köken/vekil sunucu farkı yüzünden) reddedilirse
-    kullanılır. requests.Session ile aynı .get() arayüzü."""
+    """İstekleri Python'dan değil, giriş yapılmış TARAYICININ İÇİNDEN (fetch) atar: portalın kendi
+    kökeni, User-Agent'ı ve localStorage'daki güncel anahtarıyla (credentials: 'same-origin' ile CORS
+    engeline takılmadan). requests.Session ile aynı .get() arayüzü."""
 
-    def __init__(self, driver, token):
+    def __init__(self, driver, token=""):
         self.driver = driver
         self.token = token
 
     def get(self, url, timeout=60):
         js = """
-        const [url, token, done] = [arguments[0], arguments[1], arguments[arguments.length - 1]];
-        fetch(url, { headers: { 'Authorization': 'Bearer ' + token, 'Accept': 'application/json, */*' }, credentials: 'include' })
-          .then(async r => {
+        const [url, fallbackToken, done] = [arguments[0], arguments[1], arguments[arguments.length - 1]];
+        (async () => {
+          try {
+            const tok = localStorage.getItem('accessToken') || sessionStorage.getItem('accessToken') || fallbackToken || '';
+            const r = await fetch(url, {
+              headers: { 'Authorization': 'Bearer ' + tok, 'Accept': 'application/json, */*' },
+              mode: 'cors',
+              credentials: 'same-origin'
+            });
             const h = {}; r.headers.forEach((v, k) => h[k] = v);
             const buf = new Uint8Array(await r.arrayBuffer());
-            let bin = ''; for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
+            let bin = '';
+            for (let i = 0; i < buf.length; i += 0x8000) {
+              bin += String.fromCharCode.apply(null, buf.subarray(i, i + 0x8000));
+            }
             done({ status: r.status, headers: h, b64: btoa(bin) });
-          }).catch(e => done({ status: 0, headers: {}, b64: btoa(unescape(encodeURIComponent(String(e)))) }));
+          } catch (e) {
+            done({ status: 0, headers: {}, b64: btoa(unescape(encodeURIComponent(String(e)))) });
+          }
+        })();
         """
         try:
             self.driver.set_script_timeout(timeout)
         except Exception:
             pass
-        return _TarayiciYaniti(self.driver.execute_async_script(js, url, self.token) or {})
+        res = _TarayiciYaniti(self.driver.execute_async_script(js, url, self.token) or {})
+        try:
+            fresh = tarayicidan_token(self.driver)
+            if fresh:
+                self.token = fresh
+        except Exception:
+            pass
+        return res
 
 
 def _kayit(mesaj):

@@ -218,6 +218,18 @@ def bicim_denetle(uygula, rapor, konular):
             ts.tt_post(f"{CONFIG['TICKTICK_API_BASE']}/task/{t['id']}",
                        {"id": t["id"], "projectId": t.get("projectId") or t.get("_pid"), "content": yeni_c, "tags": yeni_tags},
                        what="standart biçim")
+    # Kapalı (Tamamlandı / Yapılmayacak) tebligat görevlerinde de eki eksik olan barkodları topla
+    try:
+        for ct in ts.get_completed_tasks_live() or []:
+            if gf.tur_bul(ct) != "TEBLİGAT":
+                continue
+            c_c = ct.get("content") or ""
+            k_c = _baslik_kimlik(ct)
+            barkod = k_c.get("barkod") or ts.extract_barcode_from_text(c_c) or ""
+            if barkod and not ts.gercek_ek_var(ct, barkod):
+                eksik_barkod.add(barkod)
+    except Exception:  # noqa: BLE001
+        pass
     rapor["eksik_tebligat_barkod"] = len(eksik_barkod)
     if uygula:
         EKSIK_DOSYA.write_text(json.dumps({"zaman": time.strftime("%Y-%m-%d %H:%M:%S"), "barkodlar": sorted(eksik_barkod)},
@@ -226,29 +238,37 @@ def bicim_denetle(uygula, rapor, konular):
 
 def notion_dosyalari():
     """Notion 'Tüm Dosyalar' kayıtları (tamamı): mahkeme, esas, durum, tür, konu, url, müvekkil, CMK."""
-    import entegrasyon
-    import notion_uyap as nu
-    ayar = entegrasyon.env_oku(BURASI)
-    token = (ayar.get("NOTION_TOKEN") or CONFIG.get("NOTION_TOKEN") or "").strip()
-    if not token:
-        return None
-    n = nu.Notion(token)
-    out = []
-    for p in n.tum_sayfalar((ayar.get("NOTION_DB_DOSYALAR") or entegrasyon.VARSAYILAN_NOTION_DB).strip()):
-        pr = p.get("properties") or {}
-        baslik = nu._metin(pr.get("NOTION DOSYA"))
-        mahkeme, esas = nu._metin(pr.get("MAHKEME/BİRİM")), nu._metin(pr.get("DOSYA NO"))
-        if (not mahkeme or not esas) and " - " in baslik:
-            parca = baslik.split(" - ")
-            mahkeme, esas = mahkeme or parca[0].strip(), esas or parca[-1].strip()
-        muv = ""
-        for x in ((pr.get("Müvekkil Adı") or {}).get("rollup") or {}).get("array") or []:
-            muv = nu._metin(x) or muv
-        vk = [((x.get("select") or {}).get("name") or "").upper() for x in ((pr.get("VEKALET İLİŞKİSİ") or {}).get("rollup") or {}).get("array") or []]
-        out.append({"baslik": baslik, "mahkeme": mahkeme.strip(), "esas": nu.esas_norm(esas), "durum": nu._metin(pr.get("DURUM")),
-                    "tur": nu._metin(pr.get("DOSYA TÜRÜ")), "konu": nu._metin(pr.get("DOSYA KONUSU")), "url": p.get("url", ""),
-                    "muvekkil": muv, "cmk": "CMK" in vk})
-    return out
+    try:
+        import entegrasyon
+        import notion_uyap as nu
+        ayar = entegrasyon.env_oku(BURASI)
+        token = (ayar.get("NOTION_TOKEN") or CONFIG.get("NOTION_TOKEN") or "").strip()
+        if not token:
+            return None
+        n = nu.Notion(token)
+        out = []
+        for p in n.tum_sayfalar((ayar.get("NOTION_DB_DOSYALAR") or entegrasyon.VARSAYILAN_NOTION_DB).strip()):
+            pr = p.get("properties") or {}
+            baslik = nu._metin(pr.get("NOTION DOSYA"))
+            mahkeme, esas = nu._metin(pr.get("MAHKEME/BİRİM")), nu._metin(pr.get("DOSYA NO"))
+            if (not mahkeme or not esas) and " - " in baslik:
+                parca = baslik.split(" - ")
+                mahkeme, esas = mahkeme or parca[0].strip(), esas or parca[-1].strip()
+            muv = ""
+            for x in ((pr.get("Müvekkil Adı") or {}).get("rollup") or {}).get("array") or []:
+                muv = nu._metin(x) or muv
+            vk = [((x.get("select") or {}).get("name") or "").upper() for x in ((pr.get("VEKALET İLİŞKİSİ") or {}).get("rollup") or {}).get("array") or []]
+            out.append({"baslik": baslik, "mahkeme": mahkeme.strip(), "esas": nu.esas_norm(esas), "durum": nu._metin(pr.get("DURUM")),
+                        "tur": nu._metin(pr.get("DOSYA TÜRÜ")), "konu": nu._metin(pr.get("DOSYA KONUSU")), "url": p.get("url", ""),
+                        "muvekkil": muv, "cmk": "CMK" in vk})
+        return out
+    except ImportError:
+        from notion_sync import fetch_notion_cases
+        cases = fetch_notion_cases() or []
+        return [{"baslik": f"{c.get('court', '')} - {c.get('esas_no', '')}", "mahkeme": c.get("court", ""),
+                 "esas": c.get("esas_no", ""), "durum": c.get("status", ""), "tur": "", "konu": "",
+                 "url": c.get("url", ""), "muvekkil": c.get("client_name", ""), "cmk": bool(c.get("is_cmk"))}
+                for c in cases]
 
 
 def dosya_kartlari(uygula, rapor, nd):
