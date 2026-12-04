@@ -40,10 +40,11 @@ def find_latest_tebligat_csv(max_age_minutes=None):
             return None
     return latest
 
-def parse_csv_file(csv_path=None):
+def parse_csv_file(csv_path=None, tumunu_al=False):
     """
     En güncel CSV dosyasını okuyup tebligat kayıtlarını döndürür.
     Format: Gönderen;Konu;Durumu;Teslim Tarihi;Silineceği Tarih;Boyut
+    `tumunu_al=True` ise MAX_SCAN_DAYS (30 gün) sınırı uygulanmaz (geçmiş 100 arşiv için).
     """
     if not csv_path:
         csv_path = find_latest_tebligat_csv()
@@ -107,8 +108,8 @@ def parse_csv_file(csv_path=None):
         if teslim_tarihi_str:
             try:
                 dt = datetime.strptime(teslim_tarihi_str, "%d.%m.%Y %H:%M").replace(tzinfo=TZ_TURKEY)
-                # 30 günden eski tebligatları işleme
-                if (now_dt - dt).days > CONFIG["MAX_SCAN_DAYS"]:
+                # Arşiv taraması hariç 30 günden eski tebligatları atla
+                if not tumunu_al and (now_dt - dt).days > CONFIG["MAX_SCAN_DAYS"]:
                     continue
                 deadlines = calculate_deadlines(dt, court=court)
             except Exception:

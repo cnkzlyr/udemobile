@@ -90,7 +90,7 @@ def extract_pdf_info(pdf_bytes, filename=""):
         "snippet": text[:300].strip()
     }
 
-def parse_eyp_file(eyp_path, extract_files=True):
+def parse_eyp_file(eyp_path, extract_files=True, tumunu_al=False):
     """
     Tek bir .eyp dosyasını derinlemesine analiz eder.
     """
@@ -206,7 +206,7 @@ def parse_eyp_file(eyp_path, extract_files=True):
         creation_date = datetime.fromtimestamp(os.path.getmtime(eyp_path), tz=TZ_TURKEY)
         
     now_dt = datetime.now(TZ_TURKEY)
-    if (now_dt - creation_date).days > CONFIG["MAX_SCAN_DAYS"]:
+    if not tumunu_al and (now_dt - creation_date).days > CONFIG["MAX_SCAN_DAYS"]:
         return None
         
     deadlines = calculate_deadlines(creation_date, court=court)

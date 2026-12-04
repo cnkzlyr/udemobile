@@ -332,6 +332,24 @@ def run_synchronization(csv_path=None, force=False):
             defter.tebligat_kaydet(item, sub_id)
         except Exception:
             pass
+
+        try:
+            import drive_arsiv
+            arsiv_kaydi = dict(item)
+            if client_tag:
+                arsiv_kaydi["client_tag"] = client_tag
+            if notion_url:
+                arsiv_kaydi["notion_url"] = notion_url
+            if sub_id:
+                arsiv_kaydi["ticktick_id"] = sub_id
+            drive_arsiv.tebligat_arsivle(
+                arsiv_kaydi,
+                eyp_path=item.get("eyp_path"),
+                drive_gonder=True,
+                csv_guncelle=False,
+            )
+        except Exception as e_drv:
+            print(f"   ⚠️ Drive arşivleme uyarısı: {e_drv}")
         
         if sub_id:
             tt_link = f"https://ticktick.com/webapp/#p/{project_id}/tasks/{sub_id}"
@@ -475,6 +493,12 @@ def run_synchronization(csv_path=None, force=False):
 
     print(f"\n🎉 SENKRONİZASYON TAMAMLANDI! (Yeni Eklenen: {yeni_eklenen}, Doğrulanan: {guncellenen})")
     
+    try:
+        import drive_arsiv
+        drive_arsiv.master_csv_yaz(drive_gonder=True)
+    except Exception as e_csv:
+        print(f"⚠️ Drive master CSV güncelleme uyarısı: {e_csv}")
+
     # 6. Bütünlük denetimi: mükerrer tebligat/duruşma/dava kartı, yarım kalmış yazmalar (Notion taraması izleyicide)
     import butunluk
     butunluk.tam_denetim(bildir=send_telegram_alert, notion=False)

@@ -802,7 +802,7 @@ def find_matching_row_with_pagination(driver, b_code, m_esas, max_pages=5):
 
     return None
 
-def login_and_download(headless=False, count=None, auto_sync=True, external_driver=None):
+def login_and_download(headless=False, count=None, auto_sync=True, external_driver=None, arsiv_modu=False):
     from selenium.webdriver.common.by import By
     from selenium.webdriver.support.ui import WebDriverWait
     from selenium.webdriver.support import expected_conditions as EC
@@ -1098,9 +1098,24 @@ def login_and_download(headless=False, count=None, auto_sync=True, external_driv
             from csv_parser import parse_csv_file
             from eyp_parser import scan_all_eyp_files, parse_eyp_file
 
-            csv_items = parse_csv_file(downloaded_csv_path)
+            csv_items = parse_csv_file(downloaded_csv_path, tumunu_al=arsiv_modu)
 
             missing_rows = check_missing_tebligatlar_in_ticktick(csv_items, limit=count)
+            if arsiv_modu:
+                import drive_arsiv
+                seen_arc = {
+                    it.get("barcode") or it.get("uets_no")
+                    for _, it in missing_rows
+                    if (it.get("barcode") or it.get("uets_no"))
+                }
+                for idx_a, it_a in enumerate(csv_items[: (count or 100)]):
+                    key_a = it_a.get("barcode") or it_a.get("uets_no")
+                    if key_a and key_a not in seen_arc:
+                        if not drive_arsiv.arsivde_mevcut_mu(
+                            it_a.get("barcode", ""), it_a.get("uets_no", ""), drive_kontrol=False
+                        ):
+                            missing_rows.append((idx_a, it_a))
+                            seen_arc.add(key_a)
 
             if not missing_rows:
                 print(f"\n✨ [SONUÇ]: Son tebligatların tümü TickTick'te zaten mevcut ve eksiksiz!")
@@ -1113,8 +1128,21 @@ def login_and_download(headless=False, count=None, auto_sync=True, external_driv
                 # bütün EYP paketleri tek tek açılıp okunuyordu; artık yalnız yeni/değişmiş dosyalar açılır.
                 local_eyp_cache = eyp_barkod_dizini(scan_all_eyp_files(), parse_eyp_file)
                 eksik_once = len(missing_rows)
-                missing_rows = [(i, it) for (i, it) in missing_rows
-                                if not (it.get("barcode") and it.get("barcode") in local_eyp_cache and os.path.exists(local_eyp_cache[it["barcode"]]))]
+
+                def _zaten_hazir(it_chk):
+                    b_chk = it_chk.get("barcode") or ""
+                    if b_chk and b_chk in local_eyp_cache and os.path.exists(local_eyp_cache[b_chk]):
+                        return True
+                    if arsiv_modu:
+                        try:
+                            import drive_arsiv
+                            if drive_arsiv.arsivde_mevcut_mu(b_chk, it_chk.get("uets_no", ""), drive_kontrol=False):
+                                return True
+                        except Exception:
+                            pass
+                    return False
+
+                missing_rows = [(i, it) for (i, it) in missing_rows if not _zaten_hazir(it)]
                 print(f"   📋 Plan: {eksik_once} eksik tebligattan {eksik_once - len(missing_rows)} tanesinin EYP'si diskte zaten var "
                       f"(indirilmeyecek), {len(missing_rows)} EYP indirilecek.")
                 downloaded_eyp += eksik_once - len(missing_rows)
@@ -1374,6 +1402,19 @@ def login_and_download(headless=False, count=None, auto_sync=True, external_driv
             print(f"⚠️ EYP paketleri indirilirken genel hata: {eyp_err}")
             tani.hata(driver, "eyp-genel", eyp_err)
 
+        if arsiv_modu:
+            try:
+                import drive_arsiv
+                print("\n" + "="*70)
+                print("📦 [ARŞİV]: Geçmiş 100 Tebligat Google Drive'a & Master CSV'ye Arşivleniyor...")
+                print("="*70)
+                arsiv_sonuc = drive_arsiv.arsiv_100_senkronize_et(
+                    downloaded_csv_path, count=count or 100, drive_gonder=True
+                )
+                print(f"   ✅ Arşiv özeti: {arsiv_sonuc}")
+            except Exception as arsiv_err:
+                print(f"   ⚠️ Arşiv senkronizasyon uyarısı: {arsiv_err}")
+
         # ---------------------------------------------------------------------
         # 4. ADIM: AVUKAT ASİSTANI SENKRONİZASYONUNU ÇALIŞTIR
         # ---------------------------------------------------------------------
@@ -1451,6 +1492,7 @@ def main():
     parser.add_argument("--headless", action="store_true", help="Tarayıcıyı başsız (ekransız) modda çalıştır")
     parser.add_argument("--no-sync", action="store_true", help="İndirme sonrasında senkronizasyonu otomatik çalıştırma")
     parser.add_argument("--tani", action="store_true", help="Teşhis: her adımda ekran görüntüsü, DOM, ağ ve konsol kaydı alıp zip'e paketler")
+    parser.add_argument("--arsiv", action="store_true", help="Geçmiş 100 tebligatı EYP+ek+bilgi olarak Google Drive ve master CSV ile arşivle")
     parser.add_argument("--watch", "-w", type=int, nargs="?", const=5, default=None, help="Termux'u sürekli UETS'ye bağlı tutup her N dakikada bir kontrol et (varsayılan: 15)")
     args = parser.parse_args()
     if args.tani:
@@ -1459,7 +1501,7 @@ def main():
     if args.watch:
         run_daemon_mode(interval_minutes=args.watch, headless=args.headless, count=args.count, auto_sync=not args.no_sync)
     else:
-        login_and_download(headless=args.headless, count=args.count, auto_sync=not args.no_sync)
+        login_and_download(headless=args.headless, count=args.count, auto_sync=not args.no_sync, arsiv_modu=args.arsiv)
 
 if __name__ == "__main__":
     main()

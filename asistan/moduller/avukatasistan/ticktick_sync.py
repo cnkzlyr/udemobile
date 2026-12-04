@@ -1073,10 +1073,10 @@ def _tebligat_icerigini_temizle(icerik):
     yeni = icerik
     ek_var = "![file]" in yeni
 
-    # 1. Ekler zaten geldiyse eski "henüz indirilmedi" uyarısını sil
+    # 1. Ekler zaten geldiyse eski "henüz indirilmedi" / "SMTP düzeltilince" uyarısını sil
     if ek_var:
         yeni = re.sub(
-            r"\n*⚠️\s*\\?\*?\\?\*?NOT:?\\?\*?\\?\*?\s*EYP ekleri henüz indirilmedi\.[^\n]*\n*",
+            r"\n*⚠️\s*\\?\*?\\?\*?NOT:?\\?\*?\\?\*?\s*EYP ekleri (?:henüz indirilmedi|yerel diskte hazır)[^\n]*\n*",
             "\n\n",
             yeni,
             flags=re.IGNORECASE,
@@ -1330,17 +1330,18 @@ def _zenginlestir_tebligat_gorevi(task, tebligat, project_id, parent_id, tags, t
             print(f"   📎 Eksik EYP Eki Tamamlanıyor! Ekler doğrudan göreve yükleniyor ({court} - {esas_no})...")
             ek_konu = f"📎 EYP ekleri - {court} - {esas_no} Esas"
             ek_govde = ek_kimlik + "\n"
-            known_ids = {t["id"] for t in tum_aktif_gorevler(force=True)}
+            inbox_pid = PROJECT_IDS.get("Inbox", "inbox")
+            known_ids = {t["id"] for t in get_project_tasks_live(inbox_pid, force_refresh=True)}
             sent = send_task_via_email(ek_konu, ek_govde, extracted_paths)
             if sent and barcode:
                 update_barcode_state(barcode, tid, has_eyp=True, project_id=t_pid,
                                      status="completed" if is_closed else "active", ek_gonderildi=time.time())
             if sent:
-                print("   ⏳ TickTick ekleri işliyor (en çok 70 sn)...")
+                print("   ⏳ TickTick ekleri işliyor (en çok 30 sn)...")
                 baglandi = False
-                for _ in range(14):
+                for _ in range(6):
                     time.sleep(5)
-                    for ct in tum_aktif_gorevler(force=True):
+                    for ct in get_project_tasks_live(inbox_pid, force_refresh=True):
                         if ct["id"] not in known_ids and kimlik.oku(ct.get("content") or "").get("tur") == "EK" \
                                 and kimlik.oku(ct.get("content") or "").get("barkod") == barcode:
                             if _ekleri_ana_goreve_tasi(task, ct, barcode=barcode):
@@ -1480,9 +1481,9 @@ def create_or_update_uets_subtask(tebligat, project_id, parent_id, client_tag=""
         if sent and barcode:
             update_barcode_state(barcode, "pending_email", has_eyp=True, project_id=project_id, ek_gonderildi=time.time())
         if sent:
-            print("   ⏳ TickTick ekleri işliyor, senkronize ediliyor (70 sn)...")
+            print("   ⏳ TickTick ekleri işliyor, senkronize ediliyor (30 sn)...")
             new_task = None
-            for _ in range(14):
+            for _ in range(6):
                 time.sleep(5)
                 cur_tasks = get_project_tasks_live(project_id, force_refresh=True) + get_project_tasks_live(PROJECT_IDS.get("Inbox", "inbox"), force_refresh=True)
                 for ct in cur_tasks:

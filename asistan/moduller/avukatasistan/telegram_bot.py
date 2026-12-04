@@ -89,6 +89,7 @@ def baslangic_hazirla():
                     {"command": "islemlerim", "description": "Açık görevleri UYAP evraklarıyla çapraz denetle"},
                     {"command": "dosya", "description": "Dosya incele (/dosya 2026/142)"},
                     {"command": "durum", "description": "Sistem, SMTP, UYAP ve defter durumunu göster"},
+                    {"command": "arsiv", "description": "Geçmiş 100 tebligat arşivi ve Google Drive CSV senkronu"},
                     {"command": "takvim", "description": "AJANDA takvimini eşitle"},
                     {"command": "log", "description": "Son 20 izleyici kaydını göster"},
                     {"command": "yardim", "description": "Komut menüsünü göster"},
@@ -168,6 +169,22 @@ def _uyap_arka_planda_calistir(fn):
     threading.Thread(target=_is, name="uyap-telegram-is", daemon=True).start()
 
 
+def _arsiv_senkron_calistir(canli: bool = False):
+    import drive_arsiv
+    gonder("📦 Geçmiş 100 tebligat arşivi & Google Drive senkronu başlatıldı...")
+    if canli:
+        from uets_downloader import login_and_download
+        login_and_download(headless=True, count=100, auto_sync=True, arsiv_modu=True)
+    sonuc = drive_arsiv.arsiv_100_senkronize_et(count=100, drive_gonder=True)
+    oz = drive_arsiv.ozet_durum()
+    gonder(
+        f"✅ Tebligat Arşivi & Google Drive Güncellendi:\n"
+        f"• Yeni arşivlenen: {sonuc.get('arsivlenen', 0)} · Zaten tam (atlanan): {sonuc.get('atlanan_tam', 0)}\n"
+        f"• Toplam kayıt: {oz['toplam']} · Drive tam: {oz['drive_tamam']} · Bekleyen: {oz['bekleyen']}\n"
+        f"• Master CSV: {oz['csv_yolu']}"
+    )
+
+
 def _uyap_denetim_calistir(onay_mobil: bool = False):
     import uyap_kontrol
     ok, msj, bridge = uyap_kontrol.uyap_oturum_ac(
@@ -203,6 +220,8 @@ def callback_isle(veri: str) -> dict:
         _uyap_arka_planda_calistir(lambda: _uyap_denetim_calistir(onay_mobil=True))
     elif veri == "uyap:islemlerim":
         _uyap_arka_planda_calistir(lambda: _uyap_denetim_calistir(onay_mobil=False))
+    elif veri == "uyap:arsiv":
+        _uyap_arka_planda_calistir(lambda: _arsiv_senkron_calistir(canli=False))
     elif veri == "uyap:ozet":
         def _ozet():
             import uyap_kontrol
@@ -263,6 +282,7 @@ def mesaj_isle(metin: str, son_uets: float = 0.0, son_denetim: float = 0.0) -> d
             "/islemlerim — Açık TickTick görevlerini UYAP evraklarıyla kontrol et\n"
             "/dosya 2026/142 — Dosya özetini ve son evrak/safahatlarını getir\n"
             "/takvim — AJANDA takvimini eşitle\n"
+            "/arsiv — Geçmiş 100 tebligat arşivi + Google Drive + CSV senkronu (/arsiv canli ile UETS indir)\n"
             "/durum — Defter, SMTP ve son tur durumunu göster\n"
             "/log — Son 20 işlem kaydını getir\n"
             "• İstenirse 6 haneli OTP kodunu doğrudan yazabilirsiniz."
@@ -304,8 +324,12 @@ def mesaj_isle(metin: str, son_uets: float = 0.0, son_denetim: float = 0.0) -> d
             [{"text": "🔎 Açık Görevleri UYAP'ta Denetle", "callback_data": "uyap:islemlerim"}],
             [{"text": "📱 Mobil İmza ile UYAP'a Gir", "callback_data": "uyap:mobil"},
              {"text": "🔄 UETS Kontrol Et", "callback_data": "uets:kontrol"}],
+            [{"text": "📦 100 Tebligat Arşivi + Drive", "callback_data": "uyap:arsiv"}],
         ]
         gonder(ozet, butonlar=butonlar)
+    elif low in ("/arsiv", "arsiv"):
+        canli = arg.lower() in ("canli", "canlı", "indir", "--canli")
+        _uyap_arka_planda_calistir(lambda: _arsiv_senkron_calistir(canli=canli))
     elif low in ("/islemlerim", "/islem", "islemlerim"):
         _uyap_arka_planda_calistir(lambda: _uyap_denetim_calistir(onay_mobil=False))
     elif low in ("/dosya", "dosya"):

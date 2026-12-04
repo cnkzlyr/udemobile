@@ -19,6 +19,9 @@
     python3 asistan.py catisma          # olası çıkar çatışmaları (aynı dosyada karşı karşıya müvekkiller)
     python3 asistan.py defter           # dosya defteri özeti (kaç dosya, durumlar, son liste)
     python3 asistan.py defter tasi "mysql+pymysql://..."   # defteri Plesk/MySQL'e taşı
+    python3 asistan.py uyap              # UYAP e-İmza / Mobil İmza oturum aç + açık görevleri denetle
+    python3 asistan.py dosya 2026/142     # UYAP'tan tek dosya özeti ve son evrakları getir
+    python3 asistan.py arsiv [--canli]   # geçmiş 100 tebligat arşivi + Google Drive + detaylı CSV senkronu
     python3 asistan.py durum            # ayarlar tamam mı? (.env anahtarları, TickTick erişimi, son çalışma)
     python3 asistan.py panel            # dokunmatik kontrol paneli (Termux:X11 gerekir)
     python3 asistan.py test             # otomatik testler (gerçek hesaplara dokunmaz)
@@ -257,10 +260,27 @@ def dosya_komut(ek):
     return 0
 
 
+def arsiv_komut(ek):
+    import drive_arsiv
+    if "--canli" in ek or "--indir" in ek:
+        from uets_downloader import login_and_download
+        login_and_download(headless=True, count=100, auto_sync=True, arsiv_modu=True)
+    else:
+        sonuc = drive_arsiv.arsiv_100_senkronize_et(count=100, drive_gonder=True)
+        print(f"📦 Arşiv tamamlandı: {sonuc}")
+    oz = drive_arsiv.ozet_durum()
+    print(
+        f"☁️ Google Drive Arşiv Özeti: toplam={oz['toplam']}, "
+        f"drive_tamam={oz['drive_tamam']}, bekleyen={oz['bekleyen']}, "
+        f"webhook={'✅' if oz['webhook_var'] else '❌'}, csv={oz['csv_yolu']}"
+    )
+    return 0
+
+
 KOMUTLAR = {
     "calistir": calistir, "izle": izle, "denetim": denetim, "rapor": rapor, "uyap-liste": uyap_liste,
     "tani": tani, "durum": durum, "panel": panel, "test": test, "catisma": catisma, "defter": defter_komut, "takvim": takvim_komut,
-    "notlar": notlar, "uyap": uyap_komut, "dosya": dosya_komut,
+    "notlar": notlar, "uyap": uyap_komut, "dosya": dosya_komut, "arsiv": arsiv_komut,
 }
 
 
