@@ -281,19 +281,18 @@ class UstAltDuzeniTest(TickTickAkisTest):
         self.assertIn("g1", SahteTickTick.gorevler)                       # kullanıcının görevi silinmedi
         self.assertEqual(SahteTickTick.gorevler["g1"]["title"], "Kendi başlığım")
         self.assertIn("alt1", SahteTickTick.gorevler)                     # alt görevi duruyor
+        self.assertIn("![file](x/ustyazi.pdf)", SahteTickTick.gorevler["g1"]["content"])  # ek doğrudan asıl göreve taşındı
         ek = [g for g in SahteTickTick.gorevler.values() if kimlik.oku(g.get("content") or "").get("tur") == "EK"]
-        self.assertEqual(len(ek), 1)
-        self.assertEqual(ek[0].get("parentId"), "g1")                     # ekler alt görev olarak bağlandı
+        self.assertEqual(len(ek), 0)                                      # geçici EK alt görevi çöplük bırakmadan silindi
         self.assertTrue(self.ts.gercek_ek_var(SahteTickTick.gorevler["g1"], "5003283066058"))
-        self.assertFalse(any(m == "DELETE" for (m, p, v) in SahteTickTick.istekler))
-        # Ek görevi tebligat sanılıp ikinci tebligat görevi açılmamalı, mükerrer temizliği EK görevini silmemeli
+        # Mükerrer temizliği mevcut görevi ve alt görevini korur
         old_ids = dict(self.ts.PROJECT_IDS)
         self.ts.PROJECT_IDS.clear(); self.ts.PROJECT_IDS.update({"Inbox": "inbox", "A": "liste_a"})
         try:
             self.ts.clean_and_merge_duplicates()
         finally:
             self.ts.PROJECT_IDS.clear(); self.ts.PROJECT_IDS.update(old_ids)
-        self.assertEqual(len(SahteTickTick.gorevler), 3)
+        self.assertEqual(len(SahteTickTick.gorevler), 2)
 
     def test_alt_gorevli_mukerrer_silinmez(self):
         icerik = kimlik.satir("TEBLİGAT", mahkeme="Oltu", esas="2026/24", barkod="5003283066058")
@@ -341,8 +340,9 @@ class GercekCalismaHatalariTest(UstAltDuzeniTest):
         SahteTickTick.gorevler["ek9"] = {"id": "ek9", "projectId": "inbox", "status": 0, "title": "📎 EYP ekleri - Oltu - 2026/24 Esas",
             "content": kimlik.satir("EK", mahkeme="Oltu 3. Asliye Hukuk Mahkemesi", esas="2026/24", barkod="5003283066058") + "\n![file](a/b.pdf)"}
         self.ts.create_or_update_uets_subtask(self._tebligat(), "liste_a", None)
-        self.assertEqual(SahteTickTick.gorevler["ek9"].get("parentId"), "g1")
-        self.assertEqual((self.sm.get_barcode_state("5003283066058") or {}).get("ek_gorevi"), "ek9")
+        self.assertIn("![file](a/b.pdf)", SahteTickTick.gorevler["g1"]["content"])
+        self.assertNotIn("ek9", SahteTickTick.gorevler)
+        self.assertEqual((self.sm.get_barcode_state("5003283066058") or {}).get("ek_gorevi"), "")
 
     def test_esassiz_csv_ve_eyp_kaydi_tek_kayit_olur(self):
         import main

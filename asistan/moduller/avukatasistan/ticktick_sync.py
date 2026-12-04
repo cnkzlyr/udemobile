@@ -669,7 +669,7 @@ def _kart_zenginlestir(kart, court, esas_no, project_id, client_tag="", notion_u
         yeni_icerik = kimlik.ekle(yeni_icerik, kimlik.satir("DOSYA", mahkeme=court, esas=esas_no))
     if raw_tag and f"#{raw_tag}" not in yeni_icerik:
         yeni_icerik = yeni_icerik.rstrip() + f"\n👤 **Müvekkil:** #{raw_tag}"
-    if notion_url and "notion.so" not in yeni_icerik.lower() and "notion.site" not in yeni_icerik.lower():
+    if notion_url and "notion." not in yeni_icerik.lower():
         yeni_icerik = yeni_icerik.rstrip() + f"\n🔗 **Notion Dosyası:** {notion_url}"
     if konu:
         try:
@@ -1014,6 +1014,56 @@ def _icerik_bolum_ekle(icerik, baslik_onek, blok):
     return icerik.rstrip() + "\n\n" + blok.strip() + "\n"
 
 
+def _ekleri_ana_goreve_tasi(ana_gorev, ek_gorev, barcode=None):
+    """
+    E-postayla geçici açılan EK görevin içindeki `![file](...)` bağlantılarının
+    tamamını doğrudan asıl görevin (`ana_gorev`) içeriğine taşır; ekler asıl görevde
+    doğrulandıktan sonra geçici EK görevini siler (alt görev çöplüğü oluşmaz).
+    """
+    if not ana_gorev or not ek_gorev:
+        return False
+    ana_id = ana_gorev.get("id")
+    ana_pid = ana_gorev.get("projectId") or ana_gorev.get("_pid")
+    ek_id = ek_gorev.get("id")
+    ek_pid = ek_gorev.get("projectId") or ek_gorev.get("_pid") or ana_pid
+    if not ana_id or not ek_id or ana_id == ek_id:
+        return False
+
+    ek_icerik = ek_gorev.get("content") or ""
+    dosya_baglari = re.findall(r"!\[file\]\([^\)]+\)", ek_icerik)
+    if not dosya_baglari:
+        return False
+
+    guncel_ana = gorev_getir(ana_pid, ana_id) or ana_gorev
+    mevcut_icerik = guncel_ana.get("content") or ""
+    eklenecek = [d for d in dosya_baglari if d not in mevcut_icerik]
+    if eklenecek:
+        yeni_icerik = mevcut_icerik.rstrip() + ("\n\n" if mevcut_icerik.strip() else "") + "\n".join(eklenecek) + "\n"
+        update_task_details(ana_id, ana_pid, None, content=yeni_icerik)
+        dogrulanan = gorev_getir(ana_pid, ana_id) or {}
+        if "![file]" not in (dogrulanan.get("content") or yeni_icerik):
+            return False
+        guncel_ana["content"] = dogrulanan.get("content") or yeni_icerik
+
+    try:
+        requests.delete(
+            f"{CONFIG['TICKTICK_API_BASE']}/project/{ek_pid}/task/{ek_id}",
+            headers=get_ticktick_headers(),
+            timeout=10,
+        )
+    except Exception:
+        pass
+
+    ana_gorev["content"] = guncel_ana.get("content") or mevcut_icerik
+    if barcode:
+        is_closed = guncel_ana.get("status", 0) != 0
+        update_barcode_state(
+            barcode, ana_id, has_eyp=True, project_id=ana_pid,
+            status="completed" if is_closed else "active", ek_gorevi=""
+        )
+    return True
+
+
 def _zenginlestir_tebligat_gorevi(task, tebligat, project_id, parent_id, tags, title, notion_url="", list_name="Inbox", is_cmk=False):
     """
     Açık (0), Tamamlandı (2) veya Yapılmayacak (-1) fark etmeksizin var olan tebligat görevini kontrol eder;
@@ -1061,10 +1111,21 @@ def _zenginlestir_tebligat_gorevi(task, tebligat, project_id, parent_id, tags, t
     # 2. Gövdede Barkod, Notion Linki, Taraflar, Evraklar ve Yerel Yol eksiklerini tamamla
     if barcode and barcode not in yeni_icerik:
         yeni_icerik = _icerik_bolum_ekle(yeni_icerik, None, f"- **Barkod:** `{barcode}`")
-    if notion_url and "notion.so" not in yeni_icerik.lower() and "notion.site" not in yeni_icerik.lower():
+    if notion_url and "notion." not in yeni_icerik.lower():
         satirlar = yeni_icerik.splitlines()
         satirlar.insert(1 if satirlar else 0, f"🔗 **Notion Dosyası:** {notion_url}")
         yeni_icerik = "\n".join(satirlar)
+    # Tekrarlanan Notion Dosyası satırlarını tekile indir
+    _gorulen_notion = set()
+    _temiz_satir = []
+    for _ln in yeni_icerik.splitlines():
+        if "Notion Dosyası:" in _ln and "notion." in _ln.lower():
+            _k = _ln.strip()
+            if _k in _gorulen_notion:
+                continue
+            _gorulen_notion.add(_k)
+        _temiz_satir.append(_ln)
+    yeni_icerik = "\n".join(_temiz_satir)
     if parties and "TARAFLAR:" not in yeni_icerik:
         taraf_blok = "👥 **TARAFLAR:**\n" + "\n".join(
             f"- **{p.get('rol', '')}:** {p.get('adi', '')}" for p in parties if p.get("adi")
@@ -1142,45 +1203,26 @@ def _zenginlestir_tebligat_gorevi(task, tebligat, project_id, parent_id, tags, t
             eklenenler.append("tarih")
         print(f"   ✨ Mevcut görev tamamlandı ({', '.join(eklenenler)}): {court} [{esas_no}]")
 
-    # 7. Eksik EYP Eki (Açık, Tamamlandı veya Yapılmayacak fark etmeksizin!)
+    # 7. Eksik EYP Eki: e-postayla gelen ![file] dosyaları doğrudan ASIL görevin içine taşınır ve geçici görev silinir
     if barcode:
         st_ek = get_barcode_state(barcode) or {}
-        if st_ek.get("ek_gonderildi") and not st_ek.get("ek_gorevi"):
+        if st_ek.get("ek_gonderildi") and "![file]" not in (task.get("content") or ""):
             bekleyen = kimlige_gore_bul("EK", barkod=barcode)
-            if bekleyen:
-                if bekleyen.get("parentId") != tid:
-                    tt_post(f"{CONFIG['TICKTICK_API_BASE']}/task/{bekleyen['id']}",
-                            {"id": bekleyen["id"], "projectId": t_pid, "parentId": tid}, what="ek alt görevi bağlama")
-                if is_closed:
-                    _tamamla_alt_gorev(t_pid, bekleyen["id"])
-                update_barcode_state(barcode, tid, has_eyp=True, project_id=t_pid,
-                                     status="completed" if is_closed else "active", ek_gorevi=bekleyen["id"])
-                print("   🔗 Önceki turda gönderilen ekler görevin altına bağlandı.")
+            if bekleyen and _ekleri_ana_goreve_tasi(task, bekleyen, barcode=barcode):
+                print("   🔗 Önceki turda gönderilen ekler doğrudan asıl göreve taşındı (geçici ek görevi temizlendi).")
 
     has_real_attachment = gercek_ek_var(task, barcode)
-    if extracted_paths and not has_real_attachment:
-        print(f"   📎 Eksik EYP Eki Tamamlanıyor! Ekler görevin ALTINA ekleniyor ({court} - {esas_no})...")
+    if extracted_paths and "![file]" not in (task.get("content") or ""):
         ek_kimlik = kimlik.satir("EK", mahkeme=court, esas=esas_no, barkod=barcode)
-
-        def _ek_gorevini_bagla(ek):
-            if ek.get("parentId") != tid:
-                tt_post(f"{CONFIG['TICKTICK_API_BASE']}/task/{ek['id']}",
-                        {"id": ek["id"], "projectId": t_pid, "parentId": tid}, what="ek alt görevi bağlama")
-            if is_closed:
-                _tamamla_alt_gorev(t_pid, ek["id"])
-            update_barcode_state(barcode, tid, has_eyp=True, project_id=t_pid,
-                                 status="completed" if is_closed else "active", ek_gorevi=ek["id"])
-
         onceki = kimlige_gore_bul("EK", barkod=barcode) if barcode else None
-        if onceki:
-            _ek_gorevini_bagla(onceki)
-            print("   🔗 Önceki ek görevi bulunup mevcut görevin altına bağlandı.")
+        if onceki and _ekleri_ana_goreve_tasi(task, onceki, barcode=barcode):
+            print("   🔗 Önceki ek dosyasından ekler doğrudan asıl göreve taşındı.")
             has_real_attachment = True
-        else:
+        elif not has_real_attachment:
+            print(f"   📎 Eksik EYP Eki Tamamlanıyor! Ekler doğrudan göreve yükleniyor ({court} - {esas_no})...")
             list_tag = f" ~{list_name}" if list_name and list_name != "Inbox" else ""
             ek_konu = f"📎 EYP ekleri - {court} - {esas_no} Esas{list_tag}"
-            ek_govde = (ek_kimlik + "\n\n📎 Bu alt görev, üstteki tebligatın EYP paketinden çıkan evrakları taşır.\n"
-                        "Asıl iş üst görevde; bu görevi tamamlayabilir ya da silebilirsiniz.\n")
+            ek_govde = ek_kimlik + "\n"
             known_ids = {t["id"] for t in tum_aktif_gorevler(force=True)}
             sent = send_task_via_email(ek_konu, ek_govde, extracted_paths)
             if sent and barcode:
@@ -1194,18 +1236,18 @@ def _zenginlestir_tebligat_gorevi(task, tebligat, project_id, parent_id, tags, t
                     for ct in tum_aktif_gorevler(force=True):
                         if ct["id"] not in known_ids and kimlik.oku(ct.get("content") or "").get("tur") == "EK" \
                                 and kimlik.oku(ct.get("content") or "").get("barkod") == barcode:
-                            _ek_gorevini_bagla(ct)
-                            print("   ✅ Ekler mevcut görevin altına bağlandı.")
-                            baglandi = True
-                            has_real_attachment = True
+                            if _ekleri_ana_goreve_tasi(task, ct, barcode=barcode):
+                                print("   ✅ Ekler doğrudan asıl görevin içine taşındı (ekstra alt görev bırakılmadı).")
+                                baglandi = True
+                                has_real_attachment = True
                             break
                     if baglandi:
                         break
                 if not baglandi:
-                    print("   ⏳ E-posta TickTick'e ulaştı; ek görevi gelince bir sonraki turda bağlanacak.")
+                    print("   ⏳ E-posta TickTick'e ulaştı; ekler gelince doğrudan asıl göreve taşınacak.")
 
     update_barcode_state(barcode, tid, has_eyp=has_real_attachment, project_id=t_pid,
-                         status="completed" if is_closed else "active")
+                         status="completed" if is_closed else "active", ek_gorevi="")
 
 
 def create_or_update_uets_subtask(tebligat, project_id, parent_id, client_tag="", notion_url="", list_name="Inbox", is_cmk=False, force=False):
@@ -1699,13 +1741,35 @@ def clean_and_merge_duplicates():
     # Çapraz durum kontrolü: kapalı (Tamamlandı / Yapılmayacak) bir görev barkod/uets_no ile zaten varsa
     # aynı barkodlu açık kopyayı kapalı göreve birleştirip sil (alt görevi yoksa).
     closed_by_key = {}
-    for ct in get_completed_tasks_live(force_refresh=True):
+    kapali_liste = get_completed_tasks_live(force_refresh=True)
+    for ct in kapali_liste:
         ck = kimlik.oku(ct.get("content") or "")
         cb = ck.get("barkod") or extract_barcode_from_text(ct.get("content") or "") or extract_barcode_from_text(ct.get("title") or "")
         if cb:
             closed_by_key[f"BAR_{cb}"] = ct
         elif ck.get("uets_no"):
             closed_by_key[f"UETS_{ck['uets_no']}"] = ct
+
+    # Daha önce oluşturulmuş "📎 EYP ekleri" (tur == "EK") alt görevlerinin eklerini doğrudan asıl göreve taşı ve EK görevini temizle
+    by_id_tum = {t.get("id"): t for t in all_tasks + kapali_liste if t.get("id")}
+    by_bar_teb = {}
+    for g in all_tasks + kapali_liste:
+        gk = kimlik.oku(g.get("content") or "")
+        if gk.get("tur") == "EK" or (g.get("title") or "").startswith("📎 EYP ekleri"):
+            continue
+        gb = gk.get("barkod") or extract_barcode_from_text(g.get("content") or "") or extract_barcode_from_text(g.get("title") or "")
+        if gb and gb not in by_bar_teb:
+            by_bar_teb[gb] = g
+    for ek_g in list(all_tasks):
+        ek_k = kimlik.oku(ek_g.get("content") or "")
+        if not (ek_k.get("tur") == "EK" or (ek_g.get("title") or "").startswith("📎 EYP ekleri")):
+            continue
+        ek_b = ek_k.get("barkod") or extract_barcode_from_text(ek_g.get("content") or "")
+        hedef = by_id_tum.get(ek_g.get("parentId")) or (by_bar_teb.get(ek_b) if ek_b else None)
+        if hedef and _ekleri_ana_goreve_tasi(hedef, ek_g, barcode=ek_b):
+            print(f"   🧹 Ek alt görevi temizlendi, dosyalar doğrudan asıl göreve taşındı: {(hedef.get('title') or '')[:60]}")
+            if ek_g in all_tasks:
+                all_tasks.remove(ek_g)
 
     groups = {}
     for t in all_tasks:
