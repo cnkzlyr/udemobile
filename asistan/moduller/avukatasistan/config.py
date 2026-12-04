@@ -20,7 +20,8 @@ TZ_TURKEY = timezone(timedelta(hours=3))
 _HERE = os.path.dirname(os.path.abspath(__file__))
 ENV_PATH = os.path.join(_HERE, ".env")
 _GIZLI_ANAHTARLAR = ["TICKTICK_TOKEN", "NOTION_TOKEN", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID",
-                     "GMAIL_USER", "GMAIL_APP_PASS", "UETS_TCKN", "UETS_PASSWORD", "TICKTICK_EMAIL"]
+                     "GMAIL_USER", "GMAIL_APP_PASS", "UETS_TCKN", "UETS_PASSWORD", "TICKTICK_EMAIL",
+                     "EIMZA_PIN", "UYAP_TC", "UYAP_GSM", "UYAP_OPERATOR"]
 _ESKI_SURUM = "3a448c39969afbbc34a0f3f1b9011b8020bdab3d"  # bilgilerin config.py'de durduğu son commit
 
 
@@ -171,6 +172,13 @@ CONFIG = {
     # UETS Giriş Bilgileri
     "UETS_TCKN": _gizli("UETS_TCKN"),
     "UETS_PASSWORD": _gizli("UETS_PASSWORD"),
+
+    # UYAP E-İmza / Mobil İmza Ayarları (yoksa ~/.uki/mobileConfig veya kisisel.json'dan okunur)
+    "EIMZA_PIN": _gizli("EIMZA_PIN") or _gizli("CANEDITOR_PIN"),
+    "UYAP_TC": _gizli("UYAP_TC") or _gizli("UETS_TCKN"),
+    "UYAP_GSM": _gizli("UYAP_GSM") or _gizli("MIMZA_GSM"),
+    "UYAP_OPERATOR": _gizli("UYAP_OPERATOR") or _gizli("MIMZA_OP"),
+    "UYAP_OTOMATIK_KONTROL": _gizli("UYAP_OTOMATIK_KONTROL", "1"),
 
     # EYP bu kadar saat indirilemezse tebligat görevi eksiz açılır (yasal süre kaçmasın). -1: hiç açma.
     "EYP_BEKLEME_SAAT": float(_gizli("EYP_BEKLEME_SAAT", "6")),

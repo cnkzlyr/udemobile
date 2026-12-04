@@ -27,6 +27,7 @@ _DINLEYICI_AKTIF = False
 _DURDUR_OLAYI = threading.Event()
 _KUYRUK = {"uets": False, "denetim": False, "takvim": False}
 _KUYRUK_KILIT = threading.Lock()
+_UYAP_KILIT = threading.Lock()
 
 
 def _bot_bilgisi():
@@ -37,19 +38,36 @@ def _bot_bilgisi():
     return f"https://api.telegram.org/bot{token}", chat_id
 
 
-def gonder(metin: str) -> bool:
+def gonder(metin: str, butonlar=None) -> bool:
     base, chat_id = _bot_bilgisi()
     if not base:
         return False
+    payload = {"chat_id": chat_id, "text": metin[:4000]}
+    if butonlar:
+        payload["reply_markup"] = {"inline_keyboard": butonlar}
     try:
         r = requests.post(
             f"{base}/sendMessage",
-            json={"chat_id": chat_id, "text": metin[:4000]},
+            json=payload,
             timeout=10,
         )
         return r.status_code == 200
     except Exception:
         return False
+
+
+def _buton_yanitla(callback_query_id: str, metin: str = "") -> None:
+    base, _ = _bot_bilgisi()
+    if not base or not callback_query_id:
+        return
+    try:
+        requests.post(
+            f"{base}/answerCallbackQuery",
+            json={"callback_query_id": callback_query_id, "text": metin[:180]},
+            timeout=6,
+        )
+    except Exception:
+        pass
 
 
 def baslangic_hazirla():
@@ -67,7 +85,10 @@ def baslangic_hazirla():
                 "commands": [
                     {"command": "kontrol", "description": "UETS + EYP + TickTick kontrolünü hemen başlat"},
                     {"command": "denetim", "description": "TickTick tüm durumlar (tamamlandı/yapılmayacak) denetimi"},
-                    {"command": "durum", "description": "Sistem, SMTP ve defter durumunu göster"},
+                    {"command": "uyap", "description": "UYAP e-İmza / Mobil İmza ve işlem denetimi menüsü"},
+                    {"command": "islemlerim", "description": "Açık görevleri UYAP evraklarıyla çapraz denetle"},
+                    {"command": "dosya", "description": "Dosya incele (/dosya 2026/142)"},
+                    {"command": "durum", "description": "Sistem, SMTP, UYAP ve defter durumunu göster"},
                     {"command": "takvim", "description": "AJANDA takvimini eşitle"},
                     {"command": "log", "description": "Son 20 izleyici kaydını göster"},
                     {"command": "yardim", "description": "Komut menüsünü göster"},
@@ -133,6 +154,90 @@ def _log_metni(satir_sayisi: int = 20) -> str:
         return f"⚠️ Kayıt okunamadı: {e}"
 
 
+def _uyap_arka_planda_calistir(fn):
+    if not _UYAP_KILIT.acquire(blocking=False):
+        gonder("⏳ Zaten devam eden bir UYAP / Mobil İmza işlemi var, lütfen bitmesini bekleyin.")
+        return
+    def _is():
+        try:
+            fn()
+        except Exception as e:
+            gonder(f"❌ UYAP işlem hatası: {e}")
+        finally:
+            _UYAP_KILIT.release()
+    threading.Thread(target=_is, name="uyap-telegram-is", daemon=True).start()
+
+
+def _uyap_denetim_calistir(onay_mobil: bool = False):
+    import uyap_kontrol
+    ok, msj, bridge = uyap_kontrol.uyap_oturum_ac(
+        onay_mobil=onay_mobil,
+        durum_cb=lambda m: gonder(m) if ("onay" in m.lower() or "parmak" in m.lower()) else None,
+    )
+    if not ok or bridge is None:
+        buton = [[{"text": "📱 Mobil İmza ile UYAP'a Gir", "callback_data": "uyap:mobil"}]] if not onay_mobil else None
+        gonder(f"⚠️ UYAP açılamadı: {msj}", butonlar=buton)
+        return
+    gonder("🔎 UYAP oturumu hazır; açık görevler evrak & safahatlarla karşılaştırılıyor...")
+    oneriler = uyap_kontrol.acik_gorevleri_uyapta_denetle(bridge=bridge, bildir_fn=gonder)
+    if not oneriler:
+        gonder("✅ UYAP kontrolü bitti: açık TickTick görevleri için yeni tamamlanmış dilekçe/işlem kaydı bulunmadı.")
+    else:
+        gonder(f"📋 Toplam {len(oneriler)} görev için tamamlama önerisi yukarıda gönderildi.")
+
+
+def callback_isle(veri: str) -> dict:
+    eylem = {"uets": False, "denetim": False, "takvim": False}
+    veri = (veri or "").strip()
+    if veri == "uets:kontrol":
+        gonder("🚀 UETS kontrolü hemen başlatılıyor...")
+        eylem["uets"] = True
+    elif veri == "uets:ertele":
+        import uyap_kontrol
+        uyap_kontrol.ertele(30)
+        gonder("⏸️ Hatırlatma 30 dakika ertelendi.")
+    elif veri == "uyap:iptal":
+        gonder("⏭️ UYAP girişi iptal edildi.")
+    elif veri == "uyap:mobil":
+        gonder("📱 Mobil İmza akışı başlatılıyor, lütfen telefonunuzdaki onay bildirimini bekleyin...")
+        _uyap_arka_planda_calistir(lambda: _uyap_denetim_calistir(onay_mobil=True))
+    elif veri == "uyap:islemlerim":
+        _uyap_arka_planda_calistir(lambda: _uyap_denetim_calistir(onay_mobil=False))
+    elif veri == "uyap:ozet":
+        def _ozet():
+            import uyap_kontrol
+            ok, msj, bridge = uyap_kontrol.uyap_oturum_ac(onay_mobil=False)
+            if not ok or bridge is None:
+                gonder(f"ℹ️ {msj}", butonlar=[[{"text": "📱 Mobil İmza ile Aç", "callback_data": "uyap:mobil"}]])
+                return
+            dosyalar = bridge.fetch_all_cases(include_closed=False, use_cache=True) or []
+            gonder(f"⚖️ UYAP'ta açık {len(dosyalar)} dosya görünüyor.")
+        _uyap_arka_planda_calistir(_ozet)
+    elif veri.startswith("tt:done:"):
+        parca = veri.split(":", 3)
+        if len(parca) == 4:
+            _, _, pid, tid = parca
+            try:
+                from ticktick_sync import get_ticktick_headers
+                r = requests.post(
+                    f"{CONFIG['TICKTICK_API_BASE']}/project/{pid}/task/{tid}/complete",
+                    headers=get_ticktick_headers(),
+                    timeout=10,
+                )
+                if r.status_code in (200, 204):
+                    gonder("✅ Görev TickTick'te Tamamlandı olarak işaretlendi.")
+                else:
+                    gonder(f"⚠️ TickTick görev kapatılamadı (HTTP {r.status_code}).")
+            except Exception as e:
+                gonder(f"⚠️ TickTick tamamlama hatası: {e}")
+    elif veri.startswith("tt:keep:"):
+        tid = veri.split(":", 2)[-1]
+        import uyap_kontrol
+        uyap_kontrol.islem_reddet(tid)
+        gonder("📌 Anlaşıldı, görev açık kalacak (7 gün tekrar sorulmaz).")
+    return eylem
+
+
 def mesaj_isle(metin: str, son_uets: float = 0.0, son_denetim: float = 0.0) -> dict:
     """
     Yetkili Telegram mesajını yorumlar, gerekiyorsa yanıt gönderir.
@@ -143,7 +248,9 @@ def mesaj_isle(metin: str, son_uets: float = 0.0, son_denetim: float = 0.0) -> d
     if not txt:
         return eylem
 
-    low = txt.lower().split()[0]
+    parcalar = txt.split(None, 1)
+    low = parcalar[0].lower()
+    arg = parcalar[1].strip() if len(parcalar) > 1 else ""
     if "@" in low:
         low = low.split("@", 1)[0]
 
@@ -152,13 +259,27 @@ def mesaj_isle(metin: str, son_uets: float = 0.0, son_denetim: float = 0.0) -> d
             "⚖️ Avukat Asistanı Bot Komutları:\n\n"
             "/kontrol — Hemen UETS + EYP + TickTick kontrolü yap\n"
             "/denetim — Tüm TickTick görevlerini (tamamlandı/yapılmayacak dahil) denetle ve eksikleri tamamla\n"
+            "/uyap — UYAP e-İmza / Mobil İmza menüsünü aç\n"
+            "/islemlerim — Açık TickTick görevlerini UYAP evraklarıyla kontrol et\n"
+            "/dosya 2026/142 — Dosya özetini ve son evrak/safahatlarını getir\n"
             "/takvim — AJANDA takvimini eşitle\n"
             "/durum — Defter, SMTP ve son tur durumunu göster\n"
             "/log — Son 20 işlem kaydını getir\n"
             "• İstenirse 6 haneli OTP kodunu doğrudan yazabilirsiniz."
         )
     elif low in ("/durum", "durum"):
-        gonder(_durum_metni(son_uets=son_uets, son_denetim=son_denetim))
+        metin_d = _durum_metni(son_uets=son_uets, son_denetim=son_denetim)
+        try:
+            import uyap_kontrol
+            u = uyap_kontrol.imza_durumu()
+            metin_d += (
+                f"\n⚖️ UYAP: {'Açık ✅' if u['oturum_acik'] else 'Kapalı'} · "
+                f"e-İmza: {'Takılı ✅' if u['eimza_takili'] else 'Yok'} · "
+                f"Mobil: {u['operator']} ({u['gsm_maskeli']})"
+            )
+        except Exception:
+            pass
+        gonder(metin_d)
     elif low in ("/log", "/logs", "log"):
         gonder(_log_metni(20))
     elif low in ("/kontrol", "/tebligat", "/uets", "kontrol"):
@@ -170,6 +291,29 @@ def mesaj_isle(metin: str, son_uets: float = 0.0, son_denetim: float = 0.0) -> d
     elif low in ("/takvim", "takvim"):
         gonder("📅 Takvim eşitlemesi başlatılıyor...")
         eylem["takvim"] = True
+    elif low in ("/uyap", "uyap"):
+        import uyap_kontrol
+        u = uyap_kontrol.imza_durumu()
+        ozet = (
+            f"⚖️ UYAP & İmza Durumu:\n"
+            f"• Oturum: {'Açık ✅' if u['oturum_acik'] else 'Kapalı'}\n"
+            f"• USB e-İmza: {'Takılı ✅' if u['eimza_takili'] else 'Takılı değil'}\n"
+            f"• Mobil İmza: {u['operator']} ({u['gsm_maskeli']})"
+        )
+        butonlar = [
+            [{"text": "🔎 Açık Görevleri UYAP'ta Denetle", "callback_data": "uyap:islemlerim"}],
+            [{"text": "📱 Mobil İmza ile UYAP'a Gir", "callback_data": "uyap:mobil"},
+             {"text": "🔄 UETS Kontrol Et", "callback_data": "uets:kontrol"}],
+        ]
+        gonder(ozet, butonlar=butonlar)
+    elif low in ("/islemlerim", "/islem", "islemlerim"):
+        _uyap_arka_planda_calistir(lambda: _uyap_denetim_calistir(onay_mobil=False))
+    elif low in ("/dosya", "dosya"):
+        def _dosya():
+            import uyap_kontrol
+            yanit, butonlar = uyap_kontrol.dosya_incele(arg, onay_mobil=False)
+            gonder(yanit, butonlar=butonlar)
+        _uyap_arka_planda_calistir(_dosya)
     else:
         otp_m = re.match(r"^(?:/otp\s+)?(\d{4,8})$", txt)
         if otp_m:
@@ -208,6 +352,15 @@ def komutlari_bekle_ve_isle(sure_sn: int = 15, son_uets: float = 0.0, son_deneti
         for upd in r.json().get("result") or []:
             _OFFSET = upd["update_id"] + 1
             _BASLADI = True
+            cb = upd.get("callback_query")
+            if cb:
+                cid = str(((cb.get("message") or {}).get("chat") or {}).get("id") or cb.get("from", {}).get("id", ""))
+                if cid == chat_id:
+                    _buton_yanitla(cb.get("id", ""), "İşleniyor...")
+                    res = callback_isle(cb.get("data") or "")
+                    for k in eylem:
+                        eylem[k] = eylem[k] or res[k]
+                continue
             msg = upd.get("message") or {}
             if str((msg.get("chat") or {}).get("id", "")) != chat_id:
                 continue

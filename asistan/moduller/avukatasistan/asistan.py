@@ -231,10 +231,36 @@ def defter_komut(ek):
     return 0
 
 
+def uyap_komut(ek):
+    import uyap_kontrol
+    st = uyap_kontrol.imza_durumu()
+    print(f"⚖️ UYAP Durumu: oturum={'Açık ✅' if st['oturum_acik'] else 'Kapalı'} · "
+          f"USB e-imza={'Takılı ✅' if st['eimza_takili'] else 'Takılı değil'} · "
+          f"Mobil İmza={'Hazır (' + st['gsm_maskeli'] + ', ' + st['operator'] + ')' if st['mobil_hazir'] else 'Ayarlı değil'}")
+    mobil = "--mobil" in ek
+    ok, msj, bridge = uyap_kontrol.uyap_oturum_ac(onay_mobil=mobil, durum_cb=print)
+    print(f"   → {msj}")
+    if ok and bridge is not None:
+        oneriler = uyap_kontrol.acik_gorevleri_uyapta_denetle(bridge=bridge)
+        print(f"🔎 Açık TickTick görevlerinde UYAP'ta tamamlanmış görünen kayıt sayısı: {len(oneriler)}")
+        for o in oneriler:
+            print(f"   • {o['dosya'].get('birimAdi')} {o['dosya'].get('dosyaNo')}: {o['bulgu']['tarih']} — {o['bulgu']['ozet']}")
+    return 0 if ok else 1
+
+
+def dosya_komut(ek):
+    import uyap_kontrol
+    mobil = "--mobil" in ek
+    sorgu = " ".join(a for a in ek if a != "--mobil").strip()
+    metin, _ = uyap_kontrol.dosya_incele(sorgu, onay_mobil=mobil)
+    print(metin)
+    return 0
+
+
 KOMUTLAR = {
     "calistir": calistir, "izle": izle, "denetim": denetim, "rapor": rapor, "uyap-liste": uyap_liste,
     "tani": tani, "durum": durum, "panel": panel, "test": test, "catisma": catisma, "defter": defter_komut, "takvim": takvim_komut,
-    "notlar": notlar,
+    "notlar": notlar, "uyap": uyap_komut, "dosya": dosya_komut,
 }
 
 

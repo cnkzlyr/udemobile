@@ -233,6 +233,13 @@ def denetim_turu():
         print(f"   ↳ Notion bağlantısı eklenen görev: {n}")
     except Exception as e:
         print(f"   ⚠️ Notion denetimi yapılamadı: {e}")
+    try:
+        import uyap_kontrol, telegram_bot
+        uk = uyap_kontrol.otomatik_denetim_turu(bildir_fn=telegram_bot.gonder)
+        if uk.get("bagli"):
+            print(f"   ⚖️ UYAP işlem çapraz kontrolü: {uk.get('oneri_sayisi', 0)} öneri gönderildi.")
+    except Exception as e:
+        print(f"   ⚠️ UYAP işlem denetimi atlandı: {e}")
     sorunlar = sozlesme_raporu()
     if sorunlar:
         print(f"   ⚠️ Sözleşmeye uymayan {len(sorunlar)} görev:")
@@ -269,6 +276,7 @@ def main():
 
     durum = {"driver": None}
     son_uets = son_denetim = 0.0
+    son_basarili_uets = time.time()
     uyan_olayi = threading.Event()
     import baglanti
     import telegram_bot
@@ -299,6 +307,7 @@ def main():
                 son_uets = simdi
                 try:
                     uets_turu(durum, args)
+                    son_basarili_uets = time.time()
                 except Exception as e:
                     if _ag_sorunu(e):
                         print(f"📶 UETS turu bağlantı yüzünden yarıda kaldı; bağlantı gelince yeniden yapılacak: {e}")
@@ -306,6 +315,22 @@ def main():
                     else:
                         print(f"❌ UETS turu hatası: {e}\n{traceback.format_exc()}")
                         bildir(f"❌ İzleyici UETS hatası: {e}\nAyrıntı: izleyici.log (teşhis için: python3 main.py --tani)", hata=True)
+            if not args.uets_yok:
+                try:
+                    import uyap_kontrol
+                    if uyap_kontrol.hatirlatma_gerekli_mi(son_basarili_uets, esik_sn=max(1800, args.uets_dk * 60)):
+                        uyap_kontrol.hatirlatma_isaretle()
+                        telegram_bot.gonder(
+                            "⏱️ 30 dakikadır UETS/UYAP kontrolü tamamlanamadı.\n"
+                            "İsterseniz Mobil İmza ile UYAP'a girip dosyaları ve son işlemleri kontrol edebilirim.",
+                            butonlar=[[
+                                {"text": "📱 Mobil İmza ile UYAP'a Gir", "callback_data": "uyap:mobil"},
+                                {"text": "🔄 UETS Tekrar Dene", "callback_data": "uets:kontrol"},
+                                {"text": "⏸️ 30 dk Ertele", "callback_data": "uets:ertele"},
+                            ]],
+                        )
+                except Exception:
+                    pass
             try:
                 uyap_listesi_kontrol()
             except Exception as e:
