@@ -204,15 +204,22 @@ def prompt_otp_from_telegram(timeout=180):
         return None
 
     base = f"https://api.telegram.org/bot{token}"
-    offset = None
     try:
-        r0 = requests.get(f"{base}/getUpdates", params={"timeout": 0}, timeout=8)
-        if r0.status_code == 200:
-            res0 = r0.json().get("result") or []
-            if res0:
-                offset = res0[-1]["update_id"] + 1
+        import telegram_bot as _tg_bot
     except Exception:
-        pass
+        _tg_bot = None
+    offset = _tg_bot.guncel_offset_al() if _tg_bot else None
+    if offset is None:
+        try:
+            r0 = requests.get(f"{base}/getUpdates", params={"timeout": 0}, timeout=8)
+            if r0.status_code == 200:
+                res0 = r0.json().get("result") or []
+                if res0:
+                    offset = res0[-1]["update_id"] + 1
+                    if _tg_bot:
+                        _tg_bot.offset_guncelle(offset)
+        except Exception:
+            pass
 
     try:
         requests.post(
@@ -246,6 +253,8 @@ def prompt_otp_from_telegram(timeout=180):
             if resp.status_code == 200:
                 for upd in resp.json().get("result") or []:
                     offset = upd["update_id"] + 1
+                    if _tg_bot:
+                        _tg_bot.offset_guncelle(offset)
                     msg = upd.get("message") or {}
                     if str((msg.get("chat") or {}).get("id", "")) != chat_id:
                         continue

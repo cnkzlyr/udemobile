@@ -47,6 +47,9 @@ class SahteTickTick(BaseHTTPRequestHandler):
         SahteTickTick.istekler.append(("POST", p, veri))
         if p == "/task/completed":
             return self._yaz(200, [t for t in self.gorevler.values() if t.get("status", 0) != 0])
+        if p == "/task/filter":
+            durumlar = set(veri.get("status") or [2, -1])
+            return self._yaz(200, [t for t in self.gorevler.values() if t.get("status", 0) in durumlar])
         if p == "/task":
             SahteTickTick.sayac += 1
             veri["id"] = f"yeni{SahteTickTick.sayac}"; veri.setdefault("status", 0)
@@ -106,17 +109,24 @@ class TickTickAkisTest(unittest.TestCase):
         cls.ts, cls.sm = ticktick_sync, state_manager
         config.CONFIG["TICKTICK_API_BASE"] = f"http://127.0.0.1:{cls.srv.server_port}/open/v1"
         cls.tmp = tempfile.TemporaryDirectory()
+        cls._old_veri_dir = os.environ.get("UYAP_VERI_DIZINI")
+        os.environ["UYAP_VERI_DIZINI"] = cls.tmp.name
         state_manager.STATE_FILE = os.path.join(cls.tmp.name, "durum.json")
         os.environ["NO_PROXY"] = "127.0.0.1"; os.environ["no_proxy"] = "127.0.0.1"
 
     @classmethod
     def tearDownClass(cls):
+        if cls._old_veri_dir is None:
+            os.environ.pop("UYAP_VERI_DIZINI", None)
+        else:
+            os.environ["UYAP_VERI_DIZINI"] = cls._old_veri_dir
         cls.srv.shutdown(); cls.tmp.cleanup()
 
     def setUp(self):
         SahteTickTick.gorevler.clear(); SahteTickTick.istekler.clear()
         self.ts._PROJECT_TASKS_CACHE.clear(); self.ts._TUM_GOREVLER = None
         self.ts._COMPLETED_TASKS_CACHE = None
+        self.ts._KAPALI_FILTRE = None; self.ts._KAPALI_FILTRE_ZAMAN = 0
         if os.path.exists(self.sm.STATE_FILE):
             os.remove(self.sm.STATE_FILE)
 

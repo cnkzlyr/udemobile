@@ -260,6 +260,8 @@ def main():
     durum = {"driver": None}
     son_uets = son_denetim = 0.0
     import baglanti
+    import telegram_bot
+    telegram_bot.baslangic_hazirla()
     kesinti = False
 
     def _ag_sorunu(e):
@@ -327,12 +329,27 @@ def main():
                 continue
             if args.bir_kez:
                 break
-            # Bekleme: UETS oturumunu canlı tutmak için 3 dakikada bir hafif ziyaret
+            # Bekleme: Telegram komutlarını anında işler ve 3 dakikada bir UETS oturumunu sıcak tutar
             hedef = min(son_uets + args.uets_dk * 60 if not args.uets_yok else float("inf"),
                         son_denetim + args.denetim_dk * 60)
+            son_ping = time.time()
             while time.time() < hedef:
-                time.sleep(min(180, max(1, hedef - time.time())))
-                if durum.get("driver") is not None and time.time() < hedef:
+                kalan = max(1, hedef - time.time())
+                eylem = telegram_bot.komutlari_bekle_ve_isle(
+                    sure_sn=int(min(15, kalan)),
+                    son_uets=son_uets,
+                    son_denetim=son_denetim,
+                )
+                if eylem.get("uets") or eylem.get("denetim") or eylem.get("takvim"):
+                    if eylem.get("uets"):
+                        son_uets = 0.0
+                    if eylem.get("denetim"):
+                        son_denetim = 0.0
+                    if eylem.get("takvim"):
+                        durum["son_takvim"] = 0.0
+                    break
+                if durum.get("driver") is not None and (time.time() - son_ping) >= 180 and time.time() < hedef:
+                    son_ping = time.time()
                     try:
                         from uets_downloader import PORTAL
                         durum["driver"].get(f"{PORTAL}/messages/1")

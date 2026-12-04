@@ -1699,7 +1699,7 @@ def clean_and_merge_duplicates():
     # Çapraz durum kontrolü: kapalı (Tamamlandı / Yapılmayacak) bir görev barkod/uets_no ile zaten varsa
     # aynı barkodlu açık kopyayı kapalı göreve birleştirip sil (alt görevi yoksa).
     closed_by_key = {}
-    for ct in get_completed_tasks_live():
+    for ct in get_completed_tasks_live(force_refresh=True):
         ck = kimlik.oku(ct.get("content") or "")
         cb = ck.get("barkod") or extract_barcode_from_text(ct.get("content") or "") or extract_barcode_from_text(ct.get("title") or "")
         if cb:
@@ -1764,28 +1764,31 @@ def clean_and_merge_duplicates():
     for g_key, dup_list in groups.items():
         if g_key in closed_by_key:
             closed_master = closed_by_key[g_key]
-            m_content, m_tags, p_dup = _gorev_notlarini_birlestir(closed_master, dup_list)
-            m_tags = normalize_tags(m_tags, is_uets=True)
-            update_task_details(
-                closed_master["id"],
-                closed_master.get("projectId"),
-                p_dup if not closed_master.get("parentId") else None,
-                tags=m_tags if sorted(m_tags) != sorted(closed_master.get("tags") or []) else None,
-                content=m_content if m_content != (closed_master.get("content") or "") else None,
-            )
-            for d in dup_list:
-                if d.get("childIds"):
-                    print(f"   🛡️ Açık kopya silinmedi (alt görevleri var, kapalı kopya mevcut): {(d.get('title') or '')[:60]}")
-                    continue
-                try:
-                    del_resp = requests.delete(f"{CONFIG['TICKTICK_API_BASE']}/project/{d['projectId']}/task/{d['id']}",
-                                               headers=get_ticktick_headers(), timeout=8)
-                    if del_resp.status_code == 200:
-                        silinen += 1
-                except Exception as e:
-                    print(f"Silme hatası ({d['id']}): {e}")
-            birlestirilen += 1
-            continue
+            canli_kapali = gorev_getir(closed_master.get("projectId"), closed_master["id"])
+            if canli_kapali and canli_kapali.get("status", 0) != 0:
+                closed_master = canli_kapali
+                m_content, m_tags, p_dup = _gorev_notlarini_birlestir(closed_master, dup_list)
+                m_tags = normalize_tags(m_tags, is_uets=True)
+                update_task_details(
+                    closed_master["id"],
+                    closed_master.get("projectId"),
+                    p_dup if not closed_master.get("parentId") else None,
+                    tags=m_tags if sorted(m_tags) != sorted(closed_master.get("tags") or []) else None,
+                    content=m_content if m_content != (closed_master.get("content") or "") else None,
+                )
+                for d in dup_list:
+                    if d.get("childIds"):
+                        print(f"   🛡️ Açık kopya silinmedi (alt görevleri var, kapalı kopya mevcut): {(d.get('title') or '')[:60]}")
+                        continue
+                    try:
+                        del_resp = requests.delete(f"{CONFIG['TICKTICK_API_BASE']}/project/{d['projectId']}/task/{d['id']}",
+                                                   headers=get_ticktick_headers(), timeout=8)
+                        if del_resp.status_code == 200:
+                            silinen += 1
+                    except Exception as e:
+                        print(f"Silme hatası ({d['id']}): {e}")
+                birlestirilen += 1
+                continue
 
         if len(dup_list) <= 1:
             continue
