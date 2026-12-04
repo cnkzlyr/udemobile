@@ -25,6 +25,7 @@ Kayıt: izleyici.log (5 MB'ta döner, 3 eski dosya tutulur).
 import argparse
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -249,6 +250,14 @@ def main():
     ap.add_argument("--tani", action="store_true", help="UETS turlarında teşhis zip'i üret")
     ap.add_argument("--uets-yok", action="store_true", help="Yalnızca denetim (UETS'ye bağlanma)")
     args = ap.parse_args()
+
+    def _sigterm_kesme(_sig, _frm):
+        raise KeyboardInterrupt()
+
+    try:
+        signal.signal(signal.SIGTERM, _sigterm_kesme)
+    except Exception:
+        pass
 
     sys.stdout = _Kayit(sys.stdout)
     _kilit = kilit_al()  # noqa: F841  (süreç boyunca açık kalmalı)

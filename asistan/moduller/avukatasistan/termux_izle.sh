@@ -44,11 +44,14 @@ _stop() {
   pids=$(pgrep -f "$APP_DIR/izleyici.py" || true)
   if [ -n "$pids" ]; then
     kill $pids 2>/dev/null || true
-    sleep 1
+    sleep 2
+    pkill -9 -f "$APP_DIR/izleyici.py" 2>/dev/null || true
     echo "🛑 İzleyici durduruldu (PID: $pids)."
   else
     echo "ℹ️ Çalışan izleyici yok."
   fi
+  pkill -f -- "--user-data-dir=/data/data/com.termux/files/home/.uets_browser_profile" 2>/dev/null || true
+  rm -f /data/data/com.termux/files/home/.uets_browser_profile/Singleton* 2>/dev/null || true
   command -v termux-wake-unlock >/dev/null 2>&1 && termux-wake-unlock || true
 }
 

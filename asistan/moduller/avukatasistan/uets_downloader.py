@@ -366,10 +366,30 @@ def setup_driver(headless=False, user_data_dir=None):
     if driver_bin and os.path.exists(driver_bin):
         service = Service(executable_path=driver_bin)
 
-    if service:
-        driver = webdriver.Chrome(service=service, options=chrome_options)
-    else:
-        driver = webdriver.Chrome(options=chrome_options)
+    def _baslat():
+        if service:
+            return webdriver.Chrome(service=service, options=chrome_options)
+        return webdriver.Chrome(options=chrome_options)
+
+    try:
+        driver = _baslat()
+    except Exception:
+        # Önceki turdan kalan kilitli Chromium/SingletonLock profilini temizleyip bir kez daha dene
+        if user_data_dir and os.path.exists(user_data_dir):
+            try:
+                import subprocess as _sp
+                _sp.run(["pkill", "-f", f"--user-data-dir={user_data_dir}"], check=False)
+                time.sleep(1)
+            except Exception:
+                pass
+            for kilit_dosya in ("SingletonLock", "SingletonSocket", "SingletonCookie"):
+                p = os.path.join(user_data_dir, kilit_dosya)
+                try:
+                    if os.path.lexists(p):
+                        os.remove(p)
+                except OSError:
+                    pass
+        driver = _baslat()
 
     # Headless modda navigator.webdriver izini gizle
     try:
