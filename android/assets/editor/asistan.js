@@ -1458,7 +1458,10 @@
   // YENİDEN ÇİZİLMEZ; yalnızca rozet, düğme ve günlük metni yerinde güncellenir. Günlükte yukarı kaydırdıysanız
   // yerinde kalır (eskiden her yenilemede başa zıplıyordu); en alttaysanız yeni satırları izler.
   const OTOMATIK_GOREVLER = ['evrak-akis', 'uets-senkron', 'hesap-tara', 'notion-esitle', 'ticktick-duzen'];
-  const GIZLI_GOREVLER = ['asistan-gui', 'evrak-katalog'];   // eski masaüstü pencereleri: yerlerini paneller aldı
+  // Sadeleştirme: arayüzde yalnızca otomatik çalışanlar + 2 temel elle araç görünür. Uzman araçları gizli;
+  // terminalden çalışmaya devam eder:  caneditor gorev <kimlik>  (örn. caneditor gorev evrak-durusmalar)
+  const GIZLI_GOREVLER = ['asistan-gui', 'evrak-katalog', 'uets-cevrimdisi', 'uets-otokontrol', 'evrak-islemlerim',
+    'evrak-tebligat', 'evrak-durusmalar', 'evrak-nobetci', 'notion-denetle', 'ticktick-denetle'];   // eski masaüstü pencereleri: yerlerini paneller aldı
   // v4.10.0 — 🩺 SAĞLIK / GÜNLÜK: öz-denetim raporu (oz_denetim.py) + tüm modüllerin birleşik günlüğü.
   // Uygulama her 3 saatte bir kendini sınar ve onarır (PDF motoru, bozuk PDF'ler, veritabanı bütünlüğü, katalog,
   // TickTick düzeni...). Bu sekme son raporu gösterir, elle çalıştırır ve günlüğü kaynak/seviye/metinle süzer.

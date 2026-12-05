@@ -298,7 +298,7 @@ def create_notion_case(birim, dosya_no, court_type, durum, acilis_iso, client_id
         props["DURUM"] = {"select": {"name": durum}}
         
     if acilis_iso:
-        props["AÇILIŞ TARİHİ"] = {"date": {"start": acilis_iso}}
+        props["📅 Açılış / BN Haz. Tarihi"] = {"date": {"start": acilis_iso}}
         
     if client_id:
         props["MÜVEKKİLLER"] = {"relation": [{"id": client_id}]}
