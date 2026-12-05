@@ -3,6 +3,7 @@ set -euo pipefail
 
 APP_DIR="/data/data/com.termux/files/home/avukatasistan"
 LOCK_FILE="/data/data/com.termux/files/home/.avukat_izleyici.lock"
+PAUSE_FILE="/data/data/com.termux/files/home/.avukat_izleyici_duraklatildi"
 LOG_FILE="$APP_DIR/izleyici.log"
 OUT_LOG="$APP_DIR/izleyici_stderr.log"
 PY_BIN="${PY_BIN:-python3}"
@@ -18,6 +19,7 @@ _is_running() {
 }
 
 _start() {
+  rm -f "$PAUSE_FILE"
   if _is_running; then
     echo "🛰️ Avukat Asistanı izleyici zaten çalışıyor (30 dk UETS / 120 dk denetim)."
     return 0
@@ -40,6 +42,7 @@ _start() {
 }
 
 _stop() {
+  touch "$PAUSE_FILE"
   local pids
   pids=$(pgrep -f "$APP_DIR/izleyici.py" || true)
   if [ -n "$pids" ]; then
@@ -59,7 +62,11 @@ _status() {
   if _is_running; then
     local pids
     pids=$(pgrep -f "$APP_DIR/izleyici.py" | tr '\n' ' ' || true)
-    echo "✅ İzleyici AKTİF (her 30 dk UETS + her 120 dk TickTick/Notion denetim) [PID: ${pids:-kilitli}]"
+    if [ -f "$PAUSE_FILE" ]; then
+      echo "⏸️ İzleyici DURDURULDU (Telegram bot dinlemede, TickTick/UETS yazma kapalı) [PID: ${pids:-kilitli}]"
+    else
+      echo "✅ İzleyici AKTİF (her 30 dk UETS + her 120 dk TickTick/Notion denetim) [PID: ${pids:-kilitli}]"
+    fi
   else
     echo "⏸️ İzleyici ÇALIŞMIYOR (başlatmak için: avukat-izle start)"
   fi
@@ -71,7 +78,7 @@ _status() {
 
 case "${1:-status}" in
   ensure)
-    if ! _is_running; then
+    if [ ! -f "$PAUSE_FILE" ] && ! _is_running; then
       _start >/dev/null 2>&1 || true
     fi
     ;;

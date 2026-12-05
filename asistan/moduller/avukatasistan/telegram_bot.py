@@ -69,6 +69,41 @@ def _offset_kaydet(val):
         pass
 
 
+_DURAKLAT_DOSYASI = os.path.expanduser("~/.avukat_izleyici_duraklatildi")
+
+
+def izleyici_duraklatildi_mi() -> bool:
+    return os.path.exists(_DURAKLAT_DOSYASI)
+
+
+def izleyici_duraklat() -> None:
+    try:
+        with open(_DURAKLAT_DOSYASI, "w", encoding="utf-8") as f:
+            f.write(str(time.time()))
+    except OSError:
+        pass
+
+
+def izleyici_devam_et() -> None:
+    try:
+        if os.path.exists(_DURAKLAT_DOSYASI):
+            os.unlink(_DURAKLAT_DOSYASI)
+    except OSError:
+        pass
+
+
+def _kontrol_butonlari():
+    if izleyici_duraklatildi_mi():
+        return [
+            {"text": "▶️ İzleyiciyi Başlat", "callback_data": "izle:baslat"},
+            {"text": "🛑 Botu Kapat", "callback_data": "izle:kapat"},
+        ]
+    return [
+        {"text": "⏹️ İzleyiciyi Durdur", "callback_data": "izle:durdur"},
+        {"text": "🛑 Botu Kapat", "callback_data": "izle:kapat"},
+    ]
+
+
 def _bot_bilgisi():
     token = (CONFIG.get("TELEGRAM_BOT_TOKEN") or "").strip()
     chat_id = str(CONFIG.get("TELEGRAM_CHAT_ID") or "").strip()
@@ -128,6 +163,9 @@ def baslangic_hazirla():
                     {"command": "islemlerim", "description": "Açık görevleri UYAP evraklarıyla çapraz denetle"},
                     {"command": "dosya", "description": "Dosya incele (/dosya 2026/142)"},
                     {"command": "durum", "description": "Sistem, SMTP, UYAP ve defter durumunu göster"},
+                    {"command": "durdur", "description": "Otomatik UETS/TickTick/Notion kontrolünü durdur"},
+                    {"command": "baslat", "description": "Durdurulmuş izleyiciyi tekrar başlat"},
+                    {"command": "kapat", "description": "Telegram botu ve izleyiciyi tamamen kapat"},
                     {"command": "arsiv", "description": "Geçmiş 100 tebligat arşivi ve Google Drive CSV senkronu"},
                     {"command": "ticktick", "description": "TickTick ek yükleme için web oturumu aç (/ticktick şifre)"},
                     {"command": "takvim", "description": "AJANDA takvimini eşitle"},
@@ -176,7 +214,8 @@ def _durum_metni(son_uets: float = 0.0, son_denetim: float = 0.0) -> str:
     if son_denetim:
         dk = int(max(0, time.time() - son_denetim) // 60)
         satirlar.append(f"🧹 Son denetim: {dk} dk önce")
-    satirlar.append("⏱️ Döngü: 30 dk UETS / 120 dk denetim")
+    durum_izle = "⏸️ DURDURULDU (/baslat ile açılır)" if izleyici_duraklatildi_mi() else "🟢 AKTİF (30 dk UETS / 120 dk denetim)"
+    satirlar.append(f"⏱️ İzleyici: {durum_izle}")
     return "\n".join(satirlar).replace("*", "")
 
 
@@ -254,6 +293,26 @@ def callback_isle(veri: str) -> dict:
         import uyap_kontrol
         uyap_kontrol.ertele(30)
         gonder("⏸️ Hatırlatma 30 dakika ertelendi.")
+    elif veri == "izle:durdur":
+        izleyici_duraklat()
+        asama_ayarla("Durduruldu")
+        gonder(
+            "⏹️ Otomatik izleyici durduruldu.\nTickTick / UETS / Notion üzerinde hiçbir otomatik işlem yapılmayacak.",
+            butonlar=[[{"text": "▶️ Tekrar Başlat", "callback_data": "izle:baslat"},
+                       {"text": "🛑 Botu Tamamen Kapat", "callback_data": "izle:kapat"}]],
+        )
+    elif veri == "izle:baslat":
+        izleyici_devam_et()
+        asama_ayarla("Beklemede")
+        eylem["uets"] = True
+        gonder(
+            "▶️ Otomatik izleyici tekrar başlatıldı (30 dk UETS / 120 dk denetim).",
+            butonlar=[[{"text": "⏹️ İzleyiciyi Durdur", "callback_data": "izle:durdur"}]],
+        )
+    elif veri == "izle:kapat":
+        izleyici_duraklat()
+        gonder("🛑 İzleyici ve Telegram botu kapatılıyor. Tekrar açmak için Termux'ta `avukat-izle start` çalıştırın.")
+        _DURDUR_OLAYI.set()
     elif veri == "uyap:iptal":
         gonder("⏭️ UYAP girişi iptal edildi.")
     elif veri == "uyap:mobil":
@@ -325,6 +384,9 @@ def mesaj_isle(metin: str, son_uets: float = 0.0, son_denetim: float = 0.0) -> d
             "/takvim — AJANDA takvimini eşitle\n"
             "/arsiv — Geçmiş 100 tebligat arşivi + Google Drive + CSV senkronu (/arsiv canli ile UETS indir)\n"
             "/ticktick ŞİFRE — TickTick'e doğrudan PDF eki yüklemek için web oturumu aç\n"
+            "/durdur — Otomatik UETS/TickTick/Notion kontrolünü durdur\n"
+            "/baslat — Durdurulmuş izleyiciyi tekrar başlat\n"
+            "/kapat — Telegram botu ve izleyiciyi tamamen kapat\n"
             "/durum — Defter, SMTP ve son tur durumunu göster\n"
             "/log — Son 20 işlem kaydını getir\n"
             "• İstenirse 6 haneli OTP kodunu doğrudan yazabilirsiniz."
@@ -370,8 +432,29 @@ def mesaj_isle(metin: str, son_uets: float = 0.0, son_denetim: float = 0.0) -> d
             [{"text": "📱 Mobil İmza ile UYAP'a Gir", "callback_data": "uyap:mobil"},
              {"text": "🔄 UETS Kontrol Et", "callback_data": "uets:kontrol"}],
             [{"text": "📦 100 Tebligat Arşivi + Drive", "callback_data": "uyap:arsiv"}],
+            _kontrol_butonlari(),
         ]
         gonder(ozet, butonlar=butonlar)
+    elif low in ("/durdur", "/duraklat", "/stop", "durdur"):
+        izleyici_duraklat()
+        asama_ayarla("Durduruldu")
+        gonder(
+            "⏹️ Otomatik izleyici durduruldu.\nTickTick / UETS / Notion üzerinde hiçbir otomatik işlem yapılmayacak.",
+            butonlar=[[{"text": "▶️ Tekrar Başlat", "callback_data": "izle:baslat"},
+                       {"text": "🛑 Botu Tamamen Kapat", "callback_data": "izle:kapat"}]],
+        )
+    elif low in ("/baslat", "/devam", "baslat"):
+        izleyici_devam_et()
+        asama_ayarla("Beklemede")
+        eylem["uets"] = True
+        gonder(
+            "▶️ Otomatik izleyici tekrar başlatıldı (30 dk UETS / 120 dk denetim).",
+            butonlar=[[{"text": "⏹️ İzleyiciyi Durdur", "callback_data": "izle:durdur"}]],
+        )
+    elif low in ("/kapat", "/cik", "kapat"):
+        izleyici_duraklat()
+        gonder("🛑 İzleyici ve Telegram botu kapatılıyor. Tekrar açmak için Termux'ta `avukat-izle start` çalıştırın.")
+        _DURDUR_OLAYI.set()
     elif low in ("/arsiv", "arsiv"):
         canli = arg.lower() in ("canli", "canlı", "indir", "--canli")
         _uyap_arka_planda_calistir(lambda: _arsiv_senkron_calistir(canli=canli))
@@ -512,7 +595,7 @@ def arka_plan_dinleyici_baslat(durum_fn=None, uyan_olayi=None):
                 try:
                     su, sd = (durum_fn() if durum_fn else (0.0, 0.0))
                     res = komutlari_bekle_ve_isle(sure_sn=15, son_uets=su, son_denetim=sd)
-                    if any(res.values()):
+                    if any(res.values()) or _DURDUR_OLAYI.is_set():
                         with _KUYRUK_KILIT:
                             for k, v in res.items():
                                 if v:

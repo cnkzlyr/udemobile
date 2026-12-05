@@ -53,5 +53,28 @@ class TelegramBotTest(unittest.TestCase):
             telegram_bot.CONFIG["TELEGRAM_CHAT_ID"] = eski_chat
 
 
+    def test_durdur_ve_baslat_butonlari(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            eski_f = telegram_bot._DURAKLAT_DOSYASI
+            try:
+                telegram_bot._DURAKLAT_DOSYASI = os.path.join(d, "duraklat.flag")
+                gonderilen = []
+                with patch.object(telegram_bot, "gonder", side_effect=lambda m, butonlar=None: gonderilen.append((m, butonlar)) or True):
+                    telegram_bot.mesaj_isle("/durdur")
+                    self.assertTrue(telegram_bot.izleyici_duraklatildi_mi())
+                    self.assertIn("durduruldu", gonderilen[-1][0].lower())
+                    self.assertTrue(any(b["callback_data"] == "izle:baslat" for row in gonderilen[-1][1] for b in row))
+
+                    ey = telegram_bot.callback_isle("izle:baslat")
+                    self.assertFalse(telegram_bot.izleyici_duraklatildi_mi())
+                    self.assertTrue(ey["uets"])
+
+                    telegram_bot.callback_isle("izle:durdur")
+                    self.assertTrue(telegram_bot.izleyici_duraklatildi_mi())
+            finally:
+                telegram_bot._DURAKLAT_DOSYASI = eski_f
+
+
 if __name__ == "__main__":
     unittest.main()

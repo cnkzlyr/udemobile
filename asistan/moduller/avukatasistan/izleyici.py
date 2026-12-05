@@ -294,7 +294,23 @@ def main():
         return baglanti.baglanti_hatasi_mi(e) or not baglanti.internet_var()
 
     try:
-        while True:
+        while not telegram_bot._DURDUR_OLAYI.is_set():
+            # Kullanıcı Telegram /durdur veya avukat-izle stop ile duraklattıysa hiçbir UETS/TickTick işlemi yapma
+            if telegram_bot.izleyici_duraklatildi_mi():
+                telegram_bot.asama_ayarla("Durduruldu")
+                if durum.get("driver") is not None:
+                    try:
+                        durum["driver"].quit()
+                    except Exception:
+                        pass
+                    durum["driver"] = None
+                uyan_olayi.wait(timeout=15)
+                uyan_olayi.clear()
+                eylem = telegram_bot.bekleyen_eylemleri_al()
+                if eylem.get("uets") and not telegram_bot.izleyici_duraklatildi_mi():
+                    son_uets = 0.0
+                    durum["tg_uets_istedi"] = True
+                continue
             # ÖN KONTROL: internet yoksa hiçbir tur başlamaz (yarım iş olmasın); 2 dk'da bir bakılır.
             if not baglanti.internet_var():
                 if not kesinti:
