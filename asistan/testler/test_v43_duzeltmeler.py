@@ -243,7 +243,7 @@ class MukerrerTahminTesti(unittest.TestCase):
 
     def test_ogrenme_ve_dogrulama(self):
         import evrak_katalog as ek
-        with tempfile.TemporaryDirectory() as td:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:  # Windows: açık SQLite dosyası silinemez
             td = Path(td)
             kat = ek.Katalog(td / "k.db")
             simdi = "2026-01-01T00:00:00"

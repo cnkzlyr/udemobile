@@ -12,3 +12,12 @@ if os.environ.get("CANASISTAN_ANDROID") == "1":
         dns_cozucu.yama_kur()
     except Exception:  # noqa: BLE001 — başlangıç asla bozulmasın
         pass
+
+# Windows: arka plan alt süreçleri siyah konsol penceresi açmasın (pencere_gizle.py)
+if os.name == "nt":
+    try:
+        import pencere_gizle
+
+        pencere_gizle.kur()
+    except Exception:  # noqa: BLE001
+        pass

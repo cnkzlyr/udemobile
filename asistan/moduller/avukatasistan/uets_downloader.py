@@ -381,7 +381,15 @@ def setup_driver(headless=False, user_data_dir=None):
         if user_data_dir and os.path.exists(user_data_dir):
             try:
                 import subprocess as _sp
-                _sp.run(["pkill", "-f", f"--user-data-dir={user_data_dir}"], check=False)
+                if os.name == "nt":
+                    _yol = user_data_dir.replace("'", "''")
+                    _sp.run(["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                             "Get-CimInstance Win32_Process -Filter \"Name='chrome.exe' OR Name='chrome-headless-shell.exe'\" | "
+                             f"Where-Object {{ $_.CommandLine -like '*{_yol}*' }} | "
+                             "ForEach-Object { Stop-Process -Id $_.ProcessId -Force }"],
+                            check=False, capture_output=True, creationflags=0x08000000)
+                else:
+                    _sp.run(["pkill", "-f", f"--user-data-dir={user_data_dir}"], check=False)
                 time.sleep(1)
             except Exception:
                 pass

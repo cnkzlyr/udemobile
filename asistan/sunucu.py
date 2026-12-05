@@ -72,6 +72,13 @@ try:
 except Exception:
     pass
 
+# Windows: görev/Java/Selenium alt süreçleri görünür terminal açmasın (paketli ikilide sitecustomize yüklenmez)
+try:
+    import pencere_gizle
+    pencere_gizle.kur()
+except Exception:
+    pass
+
 import drive_indeks as _drive_indeks  # noqa: E402
 import entegrasyon as _entegrasyon    # noqa: E402
 import hayfa_kopru as _hayfa_kopru    # noqa: E402
@@ -167,7 +174,7 @@ def moduller_hazirla(kaynak: Path | None = None, hedef: Path | None = None) -> P
         if d.exists() and d.suffix.lower() in KORUNAN_UZANTILAR:
             continue
         d.parent.mkdir(parents=True, exist_ok=True)
-        if os.name != "nt":
+        if True:  # Windows'ta da: salt-okunur öznitelikli paket dosyaları kopyada yazılabilir olmalı
             # Paket dosyaları salt-okunur kurulabilir (/usr/lib, izinler 444/555): kopyalar KULLANICIYA yazılabilir
             # olmalı, yoksa modüller kendi klasörlerine günlük/veri yazamaz ve sonraki sürüm eşitlemesi de çöker.
             for k in [d.parent, *d.parent.relative_to(hedef).parents]:
@@ -183,8 +190,8 @@ def moduller_hazirla(kaynak: Path | None = None, hedef: Path | None = None) -> P
                 except OSError:
                     pass
         shutil.copy2(f, d)
-        if os.name != "nt":
-            d.chmod(d.stat().st_mode | 0o600 | (0o111 if os.access(f, os.X_OK) else 0))
+        # Windows'ta chmod yalnız salt-okunur özniteliğini kaldırır; copy2 bu özniteliği de kopyalıyordu
+        d.chmod(d.stat().st_mode | 0o600 | (0o111 if os.name != "nt" and os.access(f, os.X_OK) else 0))
     damga_dosyasi.write_text(damga + "\n", encoding="utf-8")
     return hedef
 
@@ -1919,7 +1926,8 @@ def tebligat_liste_onbellekli(tazele: bool = False) -> dict:
 
 def gorev_ortami() -> dict:
     """Görev alt süreçlerinin ortamı: gömülü Java ve indirilmiş resmî UYAP Editör jar'ları modüllere tanıtılır."""
-    env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
+    # PYTHONUTF8: Windows'ta (cp1254) kodlamasız open() çağrıları da UTF-8 okusun/yazsın (Türkçe karakterler)
+    env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1", PYTHONUTF8="1")
     _ld_geri_yukle(env)
     # Tüm görevler aynı, YAZILABİLİR veri klasörünü kullansın (katalog, günlük, ayar). Verilmezse modül kendi
     # klasörünü seçer; paketli kurulumda bu salt-okunur program klasörü olabiliyordu.

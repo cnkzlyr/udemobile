@@ -58,6 +58,19 @@ C_WARNING = "#f9e2af"     # Sarı uyarı
 C_DANGER = "#f38ba8"      # Kırmızı hata
 C_SELECT = "#3b4261"      # Tablo seçim
 
+
+def _ac_os(yol) -> None:
+    """Dosya/klasörü işletim sisteminin varsayılan uygulamasıyla açar (Windows / macOS / Linux / Termux)."""
+    yol = str(yol)
+    if os.name == "nt":
+        os.startfile(yol)  # noqa: S606
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", yol])
+    elif os.environ.get("PREFIX", "").startswith("/data/data/com.termux"):
+        subprocess.Popen(["termux-open", yol])
+    else:
+        subprocess.Popen(["xdg-open", yol])
+
 class TextRedirector:
     """Konsol çıktılarını GUI log penceresine yönlendirir."""
     def __init__(self, text_widget, log_queue):
@@ -389,7 +402,7 @@ class AvukatGuiApp:
     def open_selected_folder(self):
         out_dir = CONFIG.get("EVRAK_OUTPUT_DIR") or CONFIG.get("UETS_ARCHIVE_DIR")
         if out_dir and os.path.exists(out_dir):
-            subprocess.run(["xdg-open", out_dir], check=False)
+            _ac_os(out_dir)
         else:
             messagebox.showinfo("Dizin", f"Evrak dizini bulunamadı: {out_dir}")
 

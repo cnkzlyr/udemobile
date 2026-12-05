@@ -35,3 +35,16 @@ def test_telegram_sure_komutu():
         telegram_bot.mesaj_isle("/sure dün")
         telegram_bot.mesaj_isle("/yardim")
     assert "22.12.2026" in giden[0] and "Kullanım" in giden[1] and "/bugun" in giden[2]
+
+def test_izleyici_tek_ornek_kilidi(tmp_path, monkeypatch):
+    import subprocess, textwrap
+    kod = textwrap.dedent(f"""
+        import sys; sys.path.insert(0, {repr(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))})
+        import izleyici; izleyici.KILIT = {repr(str(tmp_path / 'k.lock'))}
+        f = izleyici.kilit_al(); print('KILIT', flush=True); import time; time.sleep(3)
+    """)
+    p1 = subprocess.Popen([sys.executable, "-c", kod], stdout=subprocess.PIPE, text=True)
+    assert p1.stdout.readline().strip() == "KILIT"
+    p2 = subprocess.run([sys.executable, "-c", kod], capture_output=True, text=True, timeout=30)
+    p1.wait(timeout=30)
+    assert p2.returncode == 1 and "zaten" in p2.stdout

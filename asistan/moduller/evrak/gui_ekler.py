@@ -457,6 +457,8 @@ def dosya_ac(path: str):
         os.startfile(path)  # noqa: S606
     elif sys.platform == "darwin":
         subprocess.Popen(["open", path])
+    elif os.environ.get("PREFIX", "").startswith("/data/data/com.termux"):
+        subprocess.Popen(["termux-open", path])
     else:
         subprocess.Popen(["xdg-open", path])
 

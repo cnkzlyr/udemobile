@@ -33,6 +33,14 @@ import time
 import traceback
 from datetime import datetime
 
+# Windows cp125x konsolunda emojili print() çökmesin
+for _akis in (sys.stdout, sys.stderr):
+    try:
+        if _akis is not None and (getattr(_akis, "encoding", "") or "").lower().replace("-", "") != "utf8":
+            _akis.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 HERE = os.path.dirname(os.path.abspath(__file__))
 LOG = os.path.join(HERE, "izleyici.log")
@@ -85,10 +93,17 @@ class _Kayit:
 
 def kilit_al():
     """Tek örnek: ikinci izleyici açılırsa hemen çıkar."""
-    import fcntl
-    f = open(KILIT, "w")
+    f = open(KILIT, "a+", encoding="utf-8")
     try:
-        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if os.name == "nt":  # Windows'ta fcntl yok: msvcrt bayt kilidi
+            import msvcrt
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        f.seek(0)
+        f.truncate()
     except OSError:
         print("⛔ Başka bir izleyici zaten çalışıyor (kilit: ~/.avukat_izleyici.lock). Çıkılıyor.")
         sys.exit(1)

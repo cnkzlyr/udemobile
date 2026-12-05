@@ -25,6 +25,14 @@ import sys
 import time
 from pathlib import Path
 
+# Windows cp125x konsolunda emojili print() çökmesin
+for _akis in (sys.stdout, sys.stderr):
+    try:
+        if _akis is not None and (getattr(_akis, "encoding", "") or "").lower().replace("-", "") != "utf8":
+            _akis.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
 KOK = Path(__file__).resolve().parent
 ENV = KOK / ".env"
 TERMUX = os.environ.get("PREFIX", "").startswith("/data/data/com.termux")
