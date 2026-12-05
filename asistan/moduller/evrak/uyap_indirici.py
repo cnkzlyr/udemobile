@@ -746,6 +746,19 @@ def is_valid_document_bytes(raw_bytes: bytes, content_type: str = "") -> tuple[b
 # CDP (Chrome DevTools Protocol) ve ArkSigner e-İmza Bağlantı Yöneticisi
 # ---------------------------------------------------------------------------
 
+
+def _ac_os(yol) -> None:
+    """Dosya/klasörü işletim sisteminin varsayılan uygulamasıyla açar (Windows / macOS / Linux / Termux)."""
+    yol = str(yol)
+    if os.name == "nt":
+        os.startfile(yol)  # noqa: S606
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", yol])
+    elif os.environ.get("PREFIX", "").startswith("/data/data/com.termux"):
+        subprocess.Popen(["termux-open", yol])
+    else:
+        subprocess.Popen(["xdg-open", yol])
+
 class UyapBrowserError(RuntimeError):
     """Tarayıcıya / CDP portuna ulaşılamadığında fırlatılan, kullanıcıya gösterilebilir hata."""
 
@@ -2937,7 +2950,7 @@ class UyapDownloaderApp:
         if not LOG_FILE.exists():
             LOG_FILE.touch()
         try:
-            subprocess.Popen(["xdg-open", str(LOG_FILE)])
+            _ac_os(LOG_FILE)
         except Exception as e:
             messagebox.showinfo("Log Dosyası", f"Log dosya konumu:\n{LOG_FILE}\n\nDoğrudan açma hatası: {e}")
 
@@ -2946,7 +2959,7 @@ class UyapDownloaderApp:
         d = Path(self.var_download_dir.get().strip() or str(DEFAULT_DOWNLOAD_DIR))
         d.mkdir(parents=True, exist_ok=True)
         try:
-            subprocess.Popen(["xdg-open", str(d)])
+            _ac_os(d)
         except Exception as e:
             messagebox.showinfo("İndirme Klasörü", f"Klasör konumu:\n{d}\n\nDoğrudan açma hatası: {e}")
 

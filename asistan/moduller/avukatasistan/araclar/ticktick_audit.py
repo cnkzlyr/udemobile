@@ -109,4 +109,4 @@ print("\nÖrnek vadesi çok geçmiş 8 görev:")
 for t in sorted(over, key=lambda t: due(t))[:8]:
     print("  ", due(t).date(), t["_proj"], "|", t.get("title", "")[:70])
 json.dump({"counts": per, "tags": tags.most_common(60), "overdue": len(over), "dups": len(dups)},
-          open("ticktick_audit_ozet.json", "w"), ensure_ascii=False)
+          open("ticktick_audit_ozet.json", "w", encoding="utf-8"), ensure_ascii=False)

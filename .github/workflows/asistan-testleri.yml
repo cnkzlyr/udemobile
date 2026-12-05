@@ -46,6 +46,28 @@ jobs:
           python3 -I bilesenler/eimza/selftest.py
           bash testler/java_testleri.sh
 
+  platformlar:
+    # Aynı Python testleri Windows ve macOS'ta: yol, kodlama (cp1254), kilit, süreç ve konsol farkları yakalanır
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      PYTHONUTF8: '0'   # Windows varsayılanı (cp1254 benzeri) ile sınanır; kodlamasız open() hataları görünsün
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Bağımlılıklar
+        run: pip install -r asistan/requirements.txt pytest
+      - name: Asistan sunucusu
+        run: python -m unittest discover -s asistan/testler -v
+      - name: Avukat Asistanı (UETS / Telegram / süre motoru)
+        working-directory: asistan/moduller/avukatasistan
+        run: python -m pytest -q tests
+
   gomulu-paket:
     # Masaüstü paketine giren Python'suz sunucu ikilisi: her import ve görev betiği Python'suz ortamda yüklenmeli
     runs-on: ubuntu-22.04

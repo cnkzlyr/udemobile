@@ -72,6 +72,13 @@ try:
 except Exception:
     pass
 
+# Windows: görev/Java/Selenium alt süreçleri görünür terminal açmasın (paketli ikilide sitecustomize yüklenmez)
+try:
+    import pencere_gizle
+    pencere_gizle.kur()
+except Exception:
+    pass
+
 import drive_indeks as _drive_indeks  # noqa: E402
 import entegrasyon as _entegrasyon    # noqa: E402
 import hayfa_kopru as _hayfa_kopru    # noqa: E402
@@ -1919,7 +1926,8 @@ def tebligat_liste_onbellekli(tazele: bool = False) -> dict:
 
 def gorev_ortami() -> dict:
     """Görev alt süreçlerinin ortamı: gömülü Java ve indirilmiş resmî UYAP Editör jar'ları modüllere tanıtılır."""
-    env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
+    # PYTHONUTF8: Windows'ta (cp1254) kodlamasız open() çağrıları da UTF-8 okusun/yazsın (Türkçe karakterler)
+    env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1", PYTHONUTF8="1")
     _ld_geri_yukle(env)
     # Tüm görevler aynı, YAZILABİLİR veri klasörünü kullansın (katalog, günlük, ayar). Verilmezse modül kendi
     # klasörünü seçer; paketli kurulumda bu salt-okunur program klasörü olabiliyordu.

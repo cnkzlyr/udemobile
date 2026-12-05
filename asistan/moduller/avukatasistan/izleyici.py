@@ -85,10 +85,17 @@ class _Kayit:
 
 def kilit_al():
     """Tek örnek: ikinci izleyici açılırsa hemen çıkar."""
-    import fcntl
-    f = open(KILIT, "w")
+    f = open(KILIT, "a+", encoding="utf-8")
     try:
-        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if os.name == "nt":  # Windows'ta fcntl yok: msvcrt bayt kilidi
+            import msvcrt
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        f.seek(0)
+        f.truncate()
     except OSError:
         print("⛔ Başka bir izleyici zaten çalışıyor (kilit: ~/.avukat_izleyici.lock). Çıkılıyor.")
         sys.exit(1)

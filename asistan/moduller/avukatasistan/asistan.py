@@ -114,6 +114,8 @@ def tani(ek):
 
 
 def panel(ek):
+    if os.name == "nt":  # bash yok: pencereyi doğrudan aç
+        return subprocess.call([sys.executable, os.path.join(HERE, "avukat_gui.py"), *ek], cwd=HERE)
     return subprocess.call(["bash", os.path.join(HERE, "baslat_gui.sh"), *ek], cwd=HERE)
 
 

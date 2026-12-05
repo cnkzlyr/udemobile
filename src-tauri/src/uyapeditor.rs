@@ -340,6 +340,11 @@ fn calistir(b: &Baslatici, dosya: &Path) -> Result<(), String> {
         Baslatici::Program(p, on) => {
             let mut k = Command::new(p);
             k.args(on).arg(dosya);
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                k.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: java.exe / .bat siyah konsol açmasın
+            }
             k.spawn().map_err(|e| format!("UYAP Editör başlatılamadı: {}", e))?;
         }
         Baslatici::Java(jars, java) => {
@@ -362,6 +367,11 @@ fn calistir(b: &Baslatici, dosya: &Path) -> Result<(), String> {
                 .arg(if usf { "EDITOR_TYPE_TEMPLATE" } else { "EDITOR_TYPE_DOCUMENT" })
                 .arg(dosya)
                 .current_dir(jars);
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                k.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: java.exe / .bat siyah konsol açmasın
+            }
             k.spawn().map_err(|e| format!("UYAP Editör başlatılamadı: {}", e))?;
         }
     }
