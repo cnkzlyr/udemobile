@@ -115,11 +115,13 @@ def bildir(metin, hata=False):
 
 def uets_turu(durum, args):
     """UETS indir + senkronize et. Tarayıcı turlar arasında açık kalır (oturum korunur)."""
+    import telegram_bot
     from uets_downloader import setup_driver, login_and_download
     from main import run_synchronization
     import uets_tani
     if args.tani:
         uets_tani.etkinlestir()
+    telegram_bot.asama_ayarla("UETS'ye bağlanılıyor")
     if durum.get("driver") is None:
         print("🌐 İzleyici tarayıcısı başlatılıyor...")
         durum["driver"] = setup_driver(headless=args.headless)
@@ -132,8 +134,13 @@ def uets_turu(durum, args):
         except Exception:
             pass
         durum["driver"] = None
+        telegram_bot.asama_ayarla("Beklemede")
         raise
-    sonuc = run_synchronization(csv_path=csv_yolu if csv_yolu and os.path.exists(csv_yolu) else None) or {}
+    telegram_bot.asama_ayarla("TickTick ve Notion güncelleniyor")
+    try:
+        sonuc = run_synchronization(csv_path=csv_yolu if csv_yolu and os.path.exists(csv_yolu) else None) or {}
+    finally:
+        telegram_bot.asama_ayarla("Beklemede")
     if sonuc.get("yeni"):
         bildir(f"📨 UETS: {sonuc['yeni']} yeni tebligat görevi TickTick'e eklendi.")
     return sonuc
@@ -310,7 +317,7 @@ def main():
                     son_basarili_uets = time.time()
                     if durum.pop("tg_uets_istedi", False) and not sonuc.get("yeni"):
                         telegram_bot.gonder(
-                            f"✅ UETS kontrolü tamamlandı: yeni tebligat yok, {sonuc.get('dogrulanan', 0)} görev doğrulandı."
+                            f"✅ UETS kontrolü tamamlandı: oturum açık, yeni tebligat yok ({sonuc.get('dogrulanan', 0)} görev doğrulandı)."
                         )
                 except Exception as e:
                     if _ag_sorunu(e):

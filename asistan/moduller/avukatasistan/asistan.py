@@ -22,6 +22,7 @@
     python3 asistan.py uyap              # UYAP e-İmza / Mobil İmza oturum aç + açık görevleri denetle
     python3 asistan.py dosya 2026/142     # UYAP'tan tek dosya özeti ve son evrakları getir
     python3 asistan.py arsiv [--canli]   # geçmiş 100 tebligat arşivi + Google Drive + detaylı CSV senkronu
+    python3 asistan.py ticktick-giris    # TickTick web dosya yükleme oturumu aç (ekler doğrudan göreve gider)
     python3 asistan.py durum            # ayarlar tamam mı? (.env anahtarları, TickTick erişimi, son çalışma)
     python3 asistan.py panel            # dokunmatik kontrol paneli (Termux:X11 gerekir)
     python3 asistan.py test             # otomatik testler (gerçek hesaplara dokunmaz)
@@ -277,10 +278,31 @@ def arsiv_komut(ek):
     return 0
 
 
+def ticktick_giris_komut(ek):
+    import getpass
+    import ticktick_web
+    sifre = ""
+    if "--sifre" in ek:
+        idx = ek.index("--sifre")
+        if idx + 1 < len(ek):
+            sifre = ek[idx + 1]
+    if "--tarayici" in ek:
+        ok, msj = ticktick_web.giris_tarayici_ile(headless=False)
+    else:
+        if not sifre:
+            sifre = getpass.getpass("TickTick Şifresi (Google ile giriyorsanız boş bırakın): ").strip()
+        if sifre:
+            ok, msj = ticktick_web.giris_sifre_ile(sifre=sifre)
+        else:
+            ok, msj = ticktick_web.giris_tarayici_ile(headless=False)
+    print(("✅ " if ok else "❌ ") + msj)
+    return 0 if ok else 1
+
+
 KOMUTLAR = {
     "calistir": calistir, "izle": izle, "denetim": denetim, "rapor": rapor, "uyap-liste": uyap_liste,
     "tani": tani, "durum": durum, "panel": panel, "test": test, "catisma": catisma, "defter": defter_komut, "takvim": takvim_komut,
-    "notlar": notlar, "uyap": uyap_komut, "dosya": dosya_komut, "arsiv": arsiv_komut,
+    "notlar": notlar, "uyap": uyap_komut, "dosya": dosya_komut, "arsiv": arsiv_komut, "ticktick-giris": ticktick_giris_komut,
 }
 
 

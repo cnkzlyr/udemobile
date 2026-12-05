@@ -1096,13 +1096,26 @@ def _tebligat_icerigini_temizle(icerik):
     """
     Görev notundaki bozuk/tekrarlı bölümleri (tekrarlanan Vekil/Bilirkişi satırları,
     tekrarlanan Notion linkleri, eki zaten yüklenmişken kalan 'EYP ekleri henüz indirilmedi'
-    uyarısı, tekrarlı ![file] satırları) kullanıcının kendi notlarına dokunmadan temizler.
+    uyarısı, gereksiz yerel/Drive dosya yolu blokları, tekrarlı ![file] satırları)
+    kullanıcının kendi notlarına dokunmadan temizler.
     """
     if not icerik:
         return icerik
 
     yeni = icerik
-    ek_var = ("![file]" in yeni) or ("Google Drive Evrakları" in yeni)
+    ek_var = "![file]" in yeni
+
+    # 0. Görev gövdesindeki yerel cihaz yolu ve Drive link kalabalığını temizle (gerçek ek ![file] olarak yüklenir)
+    yeni = re.sub(
+        r"\n*📁\s*\\?\*?\\?\*?Cihazdaki Dosya Yolu:?\\?\*?\\?\*?\s*\n+`?[^`\n]*`?\n*",
+        "\n\n",
+        yeni,
+    )
+    yeni = re.sub(
+        r"\n*☁️\s*\\?\*?\\?\*?Google Drive Evrakları:?\\?\*?\\?\*?\s*\n(?:[ \t]*[-•*][^\n]+\n?)*",
+        "\n\n",
+        yeni,
+    )
 
     # 1. Ekler zaten geldiyse eski "henüz indirilmedi" / "SMTP düzeltilince" uyarısını sil
     if ek_var:
@@ -1280,13 +1293,6 @@ def _zenginlestir_tebligat_gorevi(task, tebligat, project_id, parent_id, tags, t
                 line += f" ⚖️ **Duruşma: {doc['hearing_date']} {doc.get('hearing_time') or ''}**"
             evrak_satirlari.append(line)
         yeni_icerik = _icerik_bolum_ekle(yeni_icerik, "EKLİ EVRAKLAR", "\n".join(evrak_satirlari))
-    if extracted_paths and "Cihazdaki Dosya Yolu" not in yeni_icerik:
-        folder_dir = os.path.dirname(extracted_paths[0])
-        yeni_icerik = _icerik_bolum_ekle(yeni_icerik, "Cihazdaki Dosya Yolu", f"📁 **Cihazdaki Dosya Yolu:**\n`{folder_dir}`")
-    drive_blok = _format_drive_evrak_blok(_drive_linkleri_bul(tebligat))
-    if drive_blok and "Google Drive Evrakları" not in yeni_icerik:
-        yeni_icerik = _icerik_bolum_ekle(yeni_icerik, "Google Drive Evrakları", drive_blok)
-        yeni_icerik = _tebligat_icerigini_temizle(yeni_icerik)
 
     # 3. Etiketleri tamamla ve normalize et
     mevcut_tags = list(task.get("tags") or [])
@@ -1356,9 +1362,27 @@ def _zenginlestir_tebligat_gorevi(task, tebligat, project_id, parent_id, tags, t
 
     has_real_attachment = gercek_ek_var(task, barcode)
     if extracted_paths and "![file]" not in (task.get("content") or ""):
+        # Öncelik 1: ticktick.com/webapp oturumu hazırsa dosyaları DOĞRUDAN web API ile yükle
+        web_yuklendi = False
+        try:
+            import ticktick_web
+            if ticktick_web.oturum_hazir_mi():
+                ok_w, n_w = ticktick_web.goreve_ekleri_yukle(task, extracted_paths, update_task_details)
+                if ok_w:
+                    print(f"   ✅ {n_w} adet EYP eki doğrudan TickTick Web üzerinden göreve eklendi.")
+                    cleaned = _tebligat_icerigini_temizle(task.get("content") or "")
+                    if cleaned != (task.get("content") or ""):
+                        update_task_details(tid, t_pid, task.get("parentId"), content=cleaned)
+                    has_real_attachment = True
+                    web_yuklendi = True
+        except Exception as e_w:
+            print(f"   ⚠️ TickTick Web yükleme hatası: {e_w}")
+
         ek_kimlik = kimlik.satir("EK", mahkeme=court, esas=esas_no, barkod=barcode)
-        onceki = kimlige_gore_bul("EK", barkod=barcode) if barcode else None
-        if onceki and _ekleri_ana_goreve_tasi(task, onceki, barcode=barcode):
+        onceki = None if web_yuklendi else (kimlige_gore_bul("EK", barkod=barcode) if barcode else None)
+        if web_yuklendi:
+            pass
+        elif onceki and _ekleri_ana_goreve_tasi(task, onceki, barcode=barcode):
             print("   🔗 Önceki ek dosyasından ekler doğrudan asıl göreve taşındı.")
             has_real_attachment = True
         elif not has_real_attachment:
@@ -1481,14 +1505,6 @@ def create_or_update_uets_subtask(tebligat, project_id, parent_id, client_tag=""
             content += line + "\n"
         content += "\n"
 
-    if extracted_paths:
-        folder_dir = os.path.dirname(extracted_paths[0])
-        content += f"📁 **Cihazdaki Dosya Yolu:**\n`{folder_dir}`\n\n"
-
-    drive_blok = _format_drive_evrak_blok(_drive_linkleri_bul(tebligat))
-    if drive_blok:
-        content += drive_blok + "\n\n"
-
     content += "### YAPILACAK İŞLEM & CEVAP NOTU:\n\n"
 
     guard_entry = {
@@ -1506,6 +1522,29 @@ def create_or_update_uets_subtask(tebligat, project_id, parent_id, client_tag=""
         return None, False, "quarantined"
 
     if extracted_paths:
+        # Öncelik 1: TickTick Web oturumu hazırsa görevi REST API ile açıp dosyaları doğrudan yükle
+        try:
+            import ticktick_web
+            if ticktick_web.oturum_hazir_mi():
+                created_task = create_task_direct_api(
+                    title=title,
+                    project_id=project_id,
+                    parent_id=parent_id,
+                    content=content,
+                    start_iso=deadlines["start_iso"],
+                    due_iso=target_due_iso,
+                    tags=tags,
+                    priority=5,
+                )
+                if created_task and created_task.get("id"):
+                    ok_w, n_w = ticktick_web.goreve_ekleri_yukle(created_task, extracted_paths, update_task_details)
+                    if ok_w:
+                        print(f"   ✅ Yeni görev açıldı ve {n_w} EYP eki doğrudan TickTick Web ile yüklendi.")
+                    update_barcode_state(barcode, created_task["id"], has_eyp=ok_w, project_id=project_id)
+                    return created_task["id"], True, "new"
+        except Exception as e_w:
+            print(f"   ⚠️ TickTick Web yeni görev yükleme uyarısı: {e_w}")
+
         print(f"   📎 EYP Ekleri E-posta ile TickTick'e Yükleniyor ({court} - {esas_no})...")
         list_tag = f" ~{list_name}" if list_name and list_name != "Inbox" else ""
         clean_email_subj = f"📨 TEBLİGAT - {court} - {esas_no} Esas{list_tag} #uets !high"

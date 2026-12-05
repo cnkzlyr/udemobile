@@ -122,13 +122,29 @@ class DriveArsivTest(unittest.TestCase):
         self.assertIn("ekler/ustyazi.pdf", drive_arsiv.drive_linkleri_getir("5003329990001"))
 
         import ticktick_sync
-        blok = ticktick_sync._format_drive_evrak_blok(res1["drive_linkleri"])
-        self.assertIn("Google Drive Evrakları", blok)
-        self.assertIn("https://drive.google.com/file/d/test123/view", blok)
-        temiz = ticktick_sync._tebligat_icerigini_temizle(
-            "🔖 KİMLİK · TEBLİGAT\n\n⚠️ **NOT:** EYP ekleri henüz indirilmedi.\n\n" + blok
+        import ticktick_web
+        kirli = (
+            "🔖 KİMLİK · TEBLİGAT\n\n"
+            "📁 **Cihazdaki Dosya Yolu:**\n`/sdcard/Download/UETS_Arsivi/x`\n\n"
+            "☁️ **Google Drive Evrakları:**\n- 📄 [ustyazi.pdf](https://drive.google.com/file/d/test123/view)\n\n"
+            "![file](abc/ustyazi.pdf)\n\n"
+            "⚠️ **NOT:** EYP ekleri henüz indirilmedi.\n"
         )
+        temiz = ticktick_sync._tebligat_icerigini_temizle(kirli)
+        self.assertNotIn("Cihazdaki Dosya Yolu", temiz)
+        self.assertNotIn("Google Drive Evrakları", temiz)
         self.assertNotIn("EYP ekleri henüz indirilmedi", temiz)
+        self.assertIn("![file](abc/ustyazi.pdf)", temiz)
+
+        # ticktick_web doğrudan yükleme mock testi
+        with patch.object(ticktick_web, "oturum_cerez_al", return_value="fake_cookie"), \
+             patch("ticktick_web.requests.post", return_value=_FakeResp(data={"id": "att999", "fileName": "ustyazi.pdf"})):
+            task = {"id": "t1", "projectId": "p1", "parentId": None, "content": "🔖 KİMLİK\n"}
+            guncellenen = []
+            ok_w, n_w = ticktick_web.goreve_ekleri_yukle(task, [pdf1], lambda *a, **kw: guncellenen.append(kw.get("content")))
+            self.assertTrue(ok_w)
+            self.assertEqual(n_w, 1)
+            self.assertIn("![file](att999/ustyazi.pdf)", task["content"])
 
         # Drive'a 4 dosya + 1 master CSV yüklenmiş olmalı
         yuklenen_adlar = [c[2] for c in calls]

@@ -29,6 +29,16 @@ _KUYRUK = {"uets": False, "denetim": False, "takvim": False}
 _KUYRUK_KILIT = threading.Lock()
 _UYAP_KILIT = threading.Lock()
 _OFFSET_DOSYASI = os.path.expanduser("~/.avukat_tg_offset")
+_MEVCUT_ASAMA = "Beklemede"
+
+
+def asama_ayarla(metin: str) -> None:
+    global _MEVCUT_ASAMA
+    _MEVCUT_ASAMA = str(metin or "Beklemede")
+
+
+def asama_al() -> str:
+    return _MEVCUT_ASAMA
 
 
 def _offset_kullanilabilir_mi():
@@ -119,6 +129,7 @@ def baslangic_hazirla():
                     {"command": "dosya", "description": "Dosya incele (/dosya 2026/142)"},
                     {"command": "durum", "description": "Sistem, SMTP, UYAP ve defter durumunu göster"},
                     {"command": "arsiv", "description": "Geçmiş 100 tebligat arşivi ve Google Drive CSV senkronu"},
+                    {"command": "ticktick", "description": "TickTick ek yükleme için web oturumu aç (/ticktick şifre)"},
                     {"command": "takvim", "description": "AJANDA takvimini eşitle"},
                     {"command": "log", "description": "Son 20 izleyici kaydını göster"},
                     {"command": "yardim", "description": "Komut menüsünü göster"},
@@ -234,7 +245,10 @@ def callback_isle(veri: str) -> dict:
     eylem = {"uets": False, "denetim": False, "takvim": False}
     veri = (veri or "").strip()
     if veri == "uets:kontrol":
-        gonder("🚀 UETS kontrolü hemen başlatılıyor...")
+        if "UETS" in _MEVCUT_ASAMA or "TickTick" in _MEVCUT_ASAMA:
+            gonder(f"🔄 Şu an zaten işlem sürüyor ({_MEVCUT_ASAMA}). Bitince hemen yeni UETS turu başlatılıp sonucu yazacağım.")
+        else:
+            gonder("🚀 UETS kontrolü hemen başlatılıyor...")
         eylem["uets"] = True
     elif veri == "uets:ertele":
         import uyap_kontrol
@@ -310,6 +324,7 @@ def mesaj_isle(metin: str, son_uets: float = 0.0, son_denetim: float = 0.0) -> d
             "/dosya 2026/142 — Dosya özetini ve son evrak/safahatlarını getir\n"
             "/takvim — AJANDA takvimini eşitle\n"
             "/arsiv — Geçmiş 100 tebligat arşivi + Google Drive + CSV senkronu (/arsiv canli ile UETS indir)\n"
+            "/ticktick ŞİFRE — TickTick'e doğrudan PDF eki yüklemek için web oturumu aç\n"
             "/durum — Defter, SMTP ve son tur durumunu göster\n"
             "/log — Son 20 işlem kaydını getir\n"
             "• İstenirse 6 haneli OTP kodunu doğrudan yazabilirsiniz."
@@ -330,7 +345,10 @@ def mesaj_isle(metin: str, son_uets: float = 0.0, son_denetim: float = 0.0) -> d
     elif low in ("/log", "/logs", "log"):
         gonder(_log_metni(20))
     elif low in ("/kontrol", "/tebligat", "/uets", "kontrol"):
-        gonder("🚀 UETS + EYP + TickTick kontrolü hemen başlatılıyor...")
+        if "UETS" in _MEVCUT_ASAMA or "TickTick" in _MEVCUT_ASAMA:
+            gonder(f"🔄 Şu an zaten işlem sürüyor ({_MEVCUT_ASAMA}). Bitince hemen yeni UETS kontrolü başlatılıp sonucu size yazacağım.")
+        else:
+            gonder("🚀 UETS + EYP + TickTick kontrolü hemen başlatılıyor...")
         eylem["uets"] = True
     elif low in ("/denetim", "/audit", "denetim"):
         gonder("🧹 TickTick & Notion tam denetimi başlatılıyor...")
@@ -357,6 +375,25 @@ def mesaj_isle(metin: str, son_uets: float = 0.0, son_denetim: float = 0.0) -> d
     elif low in ("/arsiv", "arsiv"):
         canli = arg.lower() in ("canli", "canlı", "indir", "--canli")
         _uyap_arka_planda_calistir(lambda: _arsiv_senkron_calistir(canli=canli))
+    elif low in ("/ticktick", "/tt", "ticktick"):
+        if not arg:
+            import ticktick_web
+            hazir = "✅ Açık" if ticktick_web.oturum_hazir_mi() else "❌ Kapalı"
+            gonder(
+                f"📎 TickTick Web Ek Oturumu: {hazir}\n\n"
+                "Doğrudan PDF eki yüklemek için:\n"
+                "`/ticktick TICKTICK_SIFRENIZ`\n"
+                "(Mesajınız güvenlik için sohbetten otomatik silinir.)"
+            )
+        else:
+            def _tt_login(sifre_val=arg):
+                import ticktick_web
+                ok, msj = ticktick_web.giris_sifre_ile(sifre=sifre_val)
+                if ok:
+                    gonder(f"✅ {msj}\nBundan sonraki UETS/denetim turunda tüm PDF ekleri doğrudan görevlerin içine eklenecek.")
+                else:
+                    gonder(f"❌ {msj}\nGoogle ile giriş kullanıyorsanız Termux'ta `python3 asistan.py ticktick-giris` komutunu kullanabilirsiniz.")
+            _uyap_arka_planda_calistir(_tt_login)
     elif low in ("/islemlerim", "/islem", "islemlerim"):
         _uyap_arka_planda_calistir(lambda: _uyap_denetim_calistir(onay_mobil=False))
     elif low in ("/dosya", "dosya"):
@@ -424,7 +461,17 @@ def komutlari_bekle_ve_isle(sure_sn: int = 15, son_uets: float = 0.0, son_deneti
                     continue
                 txt_in = msg.get("text") or ""
                 if txt_in:
-                    print(f"📲 Telegram komutu: {txt_in[:80]}")
+                    gizli_komut = txt_in.strip().lower().startswith(("/ticktick ", "/tt "))
+                    print(f"📲 Telegram komutu: {'/ticktick ***' if gizli_komut else txt_in[:80]}")
+                    if gizli_komut and msg.get("message_id"):
+                        try:
+                            requests.post(
+                                f"{base}/deleteMessage",
+                                json={"chat_id": chat_id, "message_id": msg["message_id"]},
+                                timeout=6,
+                            )
+                        except Exception:
+                            pass
                 res = mesaj_isle(txt_in, son_uets=son_uets, son_denetim=son_denetim)
                 for k in eylem:
                     eylem[k] = eylem[k] or res[k]
