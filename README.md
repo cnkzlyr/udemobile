@@ -24,6 +24,42 @@
 
 ---
 
+## ⚖️ Avukat Asistanı — Tek Satırda Kurulum (Android · Windows · Linux · macOS)
+
+UETS tebligatlarını, UYAP evraklarını, Google Drive arşivini, Notion dosya defterini, TickTick görevlerini ve
+Telegram botunu yöneten arka plan asistanı. Kurulum sihirbazı anahtarları sorar, bağlantıları sınar ve asistanı
+açılışta kendiliğinden başlayan bir servis olarak kurar. Aynı komutu yeniden çalıştırmak günceller, ayarlar korunur.
+
+| Platform | Komut |
+|---|---|
+| **Android** (Termux, F-Droid sürümü) | `curl -fsSL https://raw.githubusercontent.com/cnkzlyr/udemobile/main/avukat-kur.sh \| bash` |
+| **Linux / macOS** | `curl -fsSL https://raw.githubusercontent.com/cnkzlyr/udemobile/main/avukat-kur.sh \| bash` |
+| **Windows 10/11** (PowerShell) | `irm https://raw.githubusercontent.com/cnkzlyr/udemobile/main/avukat-kur.ps1 \| iex` |
+
+Sihirbaz sırasıyla:
+1. Gerekenleri kurar (Windows'ta Git/Python yoksa winget ile; depodan yalnızca asistan + UYAP evrak modülü iner, 3 GB değil).
+2. TickTick, Notion, Telegram, Gmail ve UYAP bilgilerini **ekranda göstermeden** sorar, `.env` dosyasına (izin 600) yazar.
+3. Telegram sohbet kimliğini kendisi bulur: bota **/start** yazmanız yeterli.
+4. E-imza PIN'ini `.env`'e değil **işletim sistemi kasasına** (Windows Kimlik Bilgileri / Anahtar Zinciri) yazar.
+5. Her bağlantıyı sınar, Telegram'a deneme mesajı gönderir.
+6. Arka plan servisini kurar: Termux:Boot · systemd `--user` · launchd · Windows Görev Zamanlayıcı.
+
+Ayar değiştirme: `python3 kurulum.py` · bağlantı testi: `python3 kurulum.py --dogrula` · servisi kaldırma:
+`python3 kurulum.py --kaldir` (klasör: `asistan/moduller/avukatasistan`). Windows'ta masaüstüne iki kısayol eklenir.
+
+### 📲 Telegram komutları
+| Komut | Ne yapar |
+|---|---|
+| `/bugun` | Süresi geçmiş, bugün ve 3 gün içinde biten işler (her sabah 08:30 kendiliğinden gelir; `SABAH_OZET_SAATI`, `SABAH_OZETI=0`) |
+| `/sure 03.12.2026 2 hafta hukuk` | e-Tebligat süre hesabı: +5 gün tebliğ, hafta sonu/resmî tatil/bayram kaydırma, arife uyarısı, adli tatil (HMK 104), iç son gün önerisi. Türler: hukuk, ceza, icra, idare; elden tebliğ için sona `elden` |
+| `/gorev Müvekkili ara 12.12` | "📞 Müvekkil & Genel Takip" listesine hızlı görev (tarih yazılırsa son gün olur) |
+| `/kontrol` · `/denetim` · `/uyap` · `/islemlerim` · `/dosya 2026/142` | UETS turu, TickTick denetimi, UYAP e-imza/mobil imza menüsü, açık işleri UYAP'ta denetleme, dosya özeti |
+| `/durum` · `/log` · `/durdur` · `/baslat` · `/kapat` | Durum, kayıtlar, izleyiciyi durdur/başlat/kapat |
+
+Mimari ve TickTick liste düzeni: [`asistan/moduller/avukatasistan/docs/OTOMASYON_MIMARISI_v2.md`](asistan/moduller/avukatasistan/docs/OTOMASYON_MIMARISI_v2.md)
+
+---
+
 ## 🧩 v4.10.0: Tek Depo, Tek Uygulama — Birleşik Terminal (`caneditor`), Bozuk PDF'in Kökten Çözümü, Gömülü Resmî UYAP Jar'ları, Öz-Denetim ve Ayrıntılı İpuçları
 
 Bu sürümde dağınık depolardaki (`uyap-evrak-indirici`, `avukatasistan`, `eimza-one`, `hayfahukuk`, `uyap-editor-modern`, `uyap-termux-pro`, `naps-uyap-thunar-tools`) **bütün özellikler CanEditor'da toplandı**; grafik arayüzün yaptığı her şey artık **her platformda terminalden** de yapılabiliyor.

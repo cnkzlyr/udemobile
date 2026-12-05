@@ -4,6 +4,9 @@
 📲 Telegram Bot Komut Dinleyicisi
 
 Tek yetkili sohbetten (`TELEGRAM_CHAT_ID`) gelen komutları işler:
+  /bugun   — Süresi geçmiş / bugün / 3 gün içinde biten işler (her sabah 08:30 kendiliğinden)
+  /sure    — e-tebligat süre hesabı (HMK 92-93-104, resmî tatil + adli tatil)
+  /gorev   — Hızlı TickTick görevi
   /durum   — Sistem, SMTP ve defter özeti
   /kontrol — Hemen UETS + EYP + TickTick/Notion turu başlatır
   /denetim — TickTick (açık/tamamlandı/yapılmayacak) eksik & mükerrer denetimi yapar
@@ -157,6 +160,9 @@ def baslangic_hazirla():
             f"{base}/setMyCommands",
             json={
                 "commands": [
+                    {"command": "bugun", "description": "Süresi geçmiş / bugün / 3 gün içinde biten işler"},
+                    {"command": "sure", "description": "Süre hesapla (/sure 03.12.2026 2 hafta hukuk)"},
+                    {"command": "gorev", "description": "Hızlı görev ekle (/gorev Müvekkili ara 12.12)"},
                     {"command": "kontrol", "description": "UETS + EYP + TickTick kontrolünü hemen başlat"},
                     {"command": "denetim", "description": "TickTick tüm durumlar (tamamlandı/yapılmayacak) denetimi"},
                     {"command": "uyap", "description": "UYAP e-İmza / Mobil İmza ve işlem denetimi menüsü"},
@@ -230,6 +236,16 @@ def _log_metni(satir_sayisi: int = 20) -> str:
         return f"📜 Son {len(sonlar)} kayıt:\n\n{icerik}"[-3900:] if icerik else "ℹ️ Kayıt dosyası boş."
     except Exception as e:
         return f"⚠️ Kayıt okunamadı: {e}"
+
+
+def _arka_planda(fn):
+    """UYAP kilidi gerektirmeyen (TickTick okuma/yazma) işleri bekletmeden çalıştırır."""
+    def _is():
+        try:
+            fn()
+        except Exception as e:
+            gonder(f"❌ İşlem hatası: {e}")
+    threading.Thread(target=_is, name="telegram-is", daemon=True).start()
 
 
 def _uyap_arka_planda_calistir(fn):
@@ -376,6 +392,9 @@ def mesaj_isle(metin: str, son_uets: float = 0.0, son_denetim: float = 0.0) -> d
     if low in ("/start", "/yardim", "/help", "/commands", "yardım", "yardim"):
         gonder(
             "⚖️ Avukat Asistanı Bot Komutları:\n\n"
+            "/bugun — Süresi geçmiş, bugün ve 3 gün içinde biten işler\n"
+            "/sure 03.12.2026 2 hafta hukuk — e-tebligat süre hesabı (tatil + adli tatil dahil)\n"
+            "/gorev Müvekkili ara 12.12 — Hızlı görev ekle\n"
             "/kontrol — Hemen UETS + EYP + TickTick kontrolü yap\n"
             "/denetim — Tüm TickTick görevlerini (tamamlandı/yapılmayacak dahil) denetle ve eksikleri tamamla\n"
             "/uyap — UYAP e-İmza / Mobil İmza menüsünü aç\n"
@@ -404,6 +423,22 @@ def mesaj_isle(metin: str, son_uets: float = 0.0, son_denetim: float = 0.0) -> d
         except Exception:
             pass
         gonder(metin_d)
+    elif low in ("/bugun", "/ozet", "bugün", "bugun", "özet"):
+        def _ozet_gonder():
+            import telegram_ozet
+            gonder(telegram_ozet.gunluk_ozet())
+        _arka_planda(_ozet_gonder)
+    elif low in ("/sure", "/süre", "sure", "süre"):
+        import sure_motoru
+        try:
+            gonder(sure_motoru.komut_coz(arg))
+        except ValueError as e:
+            gonder(f"⚠️ {e}\n\n" + sure_motoru.komut_coz(""))
+    elif low in ("/gorev", "/görev", "/ekle"):
+        def _gorev(m=arg):
+            import telegram_ozet
+            gonder(telegram_ozet.hizli_gorev(m))
+        _arka_planda(_gorev)
     elif low in ("/log", "/logs", "log"):
         gonder(_log_metni(20))
     elif low in ("/kontrol", "/tebligat", "/uets", "kontrol"):
@@ -578,6 +613,18 @@ def bekleyen_eylemleri_al() -> dict:
         return sonuc
 
 
+def _sabah_ozeti_kontrol():
+    """Günde bir kez (SABAH_OZET_SAATI, varsayılan 08:30) süre özetini kendiliğinden gönderir."""
+    try:
+        import telegram_ozet
+        if izleyici_duraklatildi_mi() or not telegram_ozet.sabah_ozeti_gerekli_mi():
+            return
+        telegram_ozet.sabah_ozeti_isaretle()
+        gonder(telegram_ozet.gunluk_ozet())
+    except Exception as e:
+        print(f"⚠️ Sabah özeti gönderilemedi: {e}")
+
+
 def arka_plan_dinleyici_baslat(durum_fn=None, uyan_olayi=None):
     """Telegram komutlarını ana döngüyü bloklamadan arka planda anında yanıtlar."""
     global _DINLEYICI_AKTIF
@@ -593,6 +640,7 @@ def arka_plan_dinleyici_baslat(durum_fn=None, uyan_olayi=None):
             baslangic_hazirla()
             while not _DURDUR_OLAYI.is_set():
                 try:
+                    _sabah_ozeti_kontrol()
                     su, sd = (durum_fn() if durum_fn else (0.0, 0.0))
                     res = komutlari_bekle_ve_isle(sure_sn=15, son_uets=su, son_denetim=sd)
                     if any(res.values()) or _DURDUR_OLAYI.is_set():

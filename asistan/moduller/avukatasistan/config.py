@@ -84,8 +84,21 @@ def _env_yukle():
 _env_yukle()
 
 
+KEYRING_SERVIS = "avukat-asistani"
+
+
 def _gizli(ad, varsayilan=""):
-    return os.environ.get(ad, varsayilan)
+    """Önce ortam/.env, sonra işletim sistemi kasası (Windows Kimlik Bilgileri / macOS Anahtar Zinciri /
+    Linux Secret Service; `keyring` kuruluysa). kurulum.py e-imza PIN'ini yalnızca kasaya yazar."""
+    deger = os.environ.get(ad)
+    if deger:
+        return deger
+    try:
+        import keyring
+        deger = keyring.get_password(KEYRING_SERVIS, ad)
+    except Exception:
+        deger = None
+    return deger or varsayilan
 
 def _detect_uets_archive_dir():
     if os.path.exists("/sdcard/Download"):
