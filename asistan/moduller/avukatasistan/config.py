@@ -17,6 +17,15 @@ TZ_TURKEY = timezone(timedelta(hours=3))
 # .env yoksa bir kereliğe mahsus, bilgilerin kodda durduğu son sürümden (git geçmişi) taşınır; böylece
 # güncelleme sonrası sistem çalışmaya devam eder. Bu anahtarlar git geçmişinde kaldığı için YENİLENMELİDİR.
 # ---------------------------------------------------------------------------
+# Windows konsolu/borusu cp1252/cp1254 olunca emoji ve Türkçe karakterli print() UnicodeEncodeError ile
+# süreci düşürüyordu (izleyici, Telegram, kurulum). Tüm modüller config'i yüklediği için burada düzeltilir.
+for _akis in (getattr(__import__("sys"), "stdout", None), getattr(__import__("sys"), "stderr", None)):
+    try:
+        if _akis is not None and (getattr(_akis, "encoding", "") or "").lower().replace("-", "") != "utf8":
+            _akis.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
 _HERE = os.path.dirname(os.path.abspath(__file__))
 ENV_PATH = os.path.join(_HERE, ".env")
 _GIZLI_ANAHTARLAR = ["TICKTICK_TOKEN", "NOTION_TOKEN", "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID",
