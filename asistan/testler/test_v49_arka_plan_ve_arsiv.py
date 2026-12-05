@@ -51,7 +51,7 @@ class GizliHedef(unittest.TestCase):
 class ArsivKatalogSirasi(unittest.TestCase):
     def test_kalici_hatalilar_sirayi_tikamaz(self):
         import uyap_watcher as uw
-        with tempfile.TemporaryDirectory() as td:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:  # Windows: açık SQLite dosyası silinemez
             db = sqlite3.connect(str(Path(td) / "k.db"))
             db.execute("CREATE TABLE dosya(dkey TEXT PRIMARY KEY, tarama TEXT, taranma TEXT, taraflar TEXT, dosya_id TEXT)")
             simdi = dt.datetime.now().isoformat(timespec="seconds")
@@ -84,7 +84,7 @@ class ArsivKatalogSirasi(unittest.TestCase):
 
     def test_oncelikli_dosya_en_basta(self):
         import uyap_watcher as uw
-        with tempfile.TemporaryDirectory() as td:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:  # Windows: açık SQLite dosyası silinemez
             db = sqlite3.connect(str(Path(td) / "k.db"))
             db.execute("CREATE TABLE dosya(dkey TEXT PRIMARY KEY, tarama TEXT, taranma TEXT, taraflar TEXT, dosya_id TEXT)")
             db.commit()
@@ -104,7 +104,7 @@ class ArsivKatalogSirasi(unittest.TestCase):
 
 class TebligatSurecleri(unittest.TestCase):
     def test_csv_ve_katalog_birlesir(self):
-        with tempfile.TemporaryDirectory() as td:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:  # Windows: açık SQLite dosyası silinemez
             eski = os.environ.get("UYAP_VERI_DIZINI")
             os.environ["UYAP_VERI_DIZINI"] = td
             try:
@@ -128,7 +128,7 @@ class TebligatSurecleri(unittest.TestCase):
 
 class DriveOncelik(unittest.TestCase):
     def test_dosya_siranin_basina_alinir(self):
-        with tempfile.TemporaryDirectory() as td:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:  # Windows: açık SQLite dosyası silinemez
             eski = os.environ.get("UYAP_VERI_DIZINI")
             os.environ["UYAP_VERI_DIZINI"] = td
             ek = (sunucu.dosya_tazele_baslat, sunucu._ro, sunucu.GOREV_DURUM)
