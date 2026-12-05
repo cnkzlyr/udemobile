@@ -1061,6 +1061,37 @@ def _format_taraflar_blok(parties):
     return "\n".join(satirlar) if len(satirlar) > 1 else ""
 
 
+def _format_drive_evrak_blok(drive_linkleri):
+    if not drive_linkleri or not isinstance(drive_linkleri, dict):
+        return ""
+    satirlar = ["☁️ **Google Drive Evrakları:**"]
+    for k in sorted(drive_linkleri.keys()):
+        if k == "bilgi.json":
+            continue
+        url = drive_linkleri.get(k) or ""
+        if not url:
+            continue
+        ad = os.path.basename(k)
+        ikon = "📦" if ad.lower().endswith(".eyp") else "📄"
+        satirlar.append(f"- {ikon} [{ad}]({url})")
+    return "\n".join(satirlar) if len(satirlar) > 1 else ""
+
+
+def _drive_linkleri_bul(tebligat):
+    linkler = dict((tebligat or {}).get("drive_linkleri") or {})
+    if linkler:
+        return linkler
+    barcode = (tebligat or {}).get("barcode") or ""
+    uets_no = (tebligat or {}).get("uets_no") or ""
+    if not barcode and not uets_no:
+        return {}
+    try:
+        import drive_arsiv
+        return drive_arsiv.drive_linkleri_getir(barcode, uets_no)
+    except Exception:
+        return {}
+
+
 def _tebligat_icerigini_temizle(icerik):
     """
     Görev notundaki bozuk/tekrarlı bölümleri (tekrarlanan Vekil/Bilirkişi satırları,
@@ -1071,7 +1102,7 @@ def _tebligat_icerigini_temizle(icerik):
         return icerik
 
     yeni = icerik
-    ek_var = "![file]" in yeni
+    ek_var = ("![file]" in yeni) or ("Google Drive Evrakları" in yeni)
 
     # 1. Ekler zaten geldiyse eski "henüz indirilmedi" / "SMTP düzeltilince" uyarısını sil
     if ek_var:
@@ -1252,6 +1283,10 @@ def _zenginlestir_tebligat_gorevi(task, tebligat, project_id, parent_id, tags, t
     if extracted_paths and "Cihazdaki Dosya Yolu" not in yeni_icerik:
         folder_dir = os.path.dirname(extracted_paths[0])
         yeni_icerik = _icerik_bolum_ekle(yeni_icerik, "Cihazdaki Dosya Yolu", f"📁 **Cihazdaki Dosya Yolu:**\n`{folder_dir}`")
+    drive_blok = _format_drive_evrak_blok(_drive_linkleri_bul(tebligat))
+    if drive_blok and "Google Drive Evrakları" not in yeni_icerik:
+        yeni_icerik = _icerik_bolum_ekle(yeni_icerik, "Google Drive Evrakları", drive_blok)
+        yeni_icerik = _tebligat_icerigini_temizle(yeni_icerik)
 
     # 3. Etiketleri tamamla ve normalize et
     mevcut_tags = list(task.get("tags") or [])
@@ -1449,6 +1484,10 @@ def create_or_update_uets_subtask(tebligat, project_id, parent_id, client_tag=""
     if extracted_paths:
         folder_dir = os.path.dirname(extracted_paths[0])
         content += f"📁 **Cihazdaki Dosya Yolu:**\n`{folder_dir}`\n\n"
+
+    drive_blok = _format_drive_evrak_blok(_drive_linkleri_bul(tebligat))
+    if drive_blok:
+        content += drive_blok + "\n\n"
 
     content += "### YAPILACAK İŞLEM & CEVAP NOTU:\n\n"
 

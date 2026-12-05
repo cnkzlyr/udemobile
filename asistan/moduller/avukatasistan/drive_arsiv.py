@@ -119,6 +119,15 @@ def _anahtar(barkod: str = "", uets_no: str = "") -> str:
     return f"uets_{u}" if u else ""
 
 
+def drive_linkleri_getir(barkod: str = "", uets_no: str = "") -> dict:
+    """Arşiv indeksinden tebligatın Google Drive dosya linklerini ({'ekler/ustyazi.pdf': url, ...}) döner."""
+    k = _anahtar(barkod, uets_no)
+    if not k:
+        return {}
+    kay = indeks_yukle().get("kayitlar", {}).get(k) or {}
+    return dict(kay.get("yuklenen_linkler") or {})
+
+
 def arsivde_mevcut_mu(barkod: str = "", uets_no: str = "", drive_kontrol: bool = False) -> bool:
     """Bu tebligat hem yerel EYP/evrak arşivi hem (istenirse) Google Drive açısından tam mı?"""
     k = _anahtar(barkod, uets_no)
@@ -284,22 +293,29 @@ def tebligat_arsivle(tebligat: dict, eyp_path: str | None = None, drive_gonder: 
     bilgi_p.write_text(json.dumps(bilgi, ensure_ascii=False, indent=2), encoding="utf-8")
     arsivlenecek_dosyalar.append(bilgi_p)
 
-    # 4. İndeks kontrolü: yalnızca daha önce Drive'a gitmemiş dosyaları yükle
+    # 4. İndeks kontrolü: yalnızca daha önce Drive'a gitmemiş (veya linki eksik) dosyaları yükle
     indeks = indeks_yukle()
     onceki = indeks["kayitlar"].get(anahtar) or {}
     yuklenen = set(onceki.get("yuklenen_dosyalar") or [])
+    yuklenen_linkler = dict(onceki.get("yuklenen_linkler") or {})
 
     if drive_gonder:
         wh, ldir = webhook_bul()
         if wh or (ldir and Path(ldir).exists()):
             for dp in arsivlenecek_dosyalar:
                 rel_key = f"{'ekler/' if dp.parent.name == 'ekler' else ''}{dp.name}"
-                if rel_key in yuklenen:
+                if rel_key in yuklenen and (rel_key in yuklenen_linkler or rel_key == "bilgi.json" or bool(ldir and not wh)):
                     continue
                 alt_kl = f"{drive_kl}/ekler" if dp.parent.name == "ekler" else drive_kl
                 res = drive_yukle(dp, alt_kl)
                 if res.get("status") == "success":
                     yuklenen.add(rel_key)
+                    if res.get("url"):
+                        yuklenen_linkler[rel_key] = str(res["url"])
+
+    if yuklenen_linkler and yuklenen_linkler != bilgi.get("drive_linkleri"):
+        bilgi["drive_linkleri"] = yuklenen_linkler
+        bilgi_p.write_text(json.dumps(bilgi, ensure_ascii=False, indent=2), encoding="utf-8")
 
     beklenen_keys = {
         f"{'ekler/' if dp.parent.name == 'ekler' else ''}{dp.name}" for dp in arsivlenecek_dosyalar
@@ -340,15 +356,23 @@ def tebligat_arsivle(tebligat: dict, eyp_path: str | None = None, drive_gonder: 
         "yerel_klasor": str(yerel_kl),
         "drive_klasor": drive_kl,
         "yuklenen_dosyalar": sorted(yuklenen),
+        "yuklenen_linkler": yuklenen_linkler,
         "drive_tamam": drive_tamam,
         "satir": satir,
     }
+    indeks["kayitlar"][anahtar] = indeks["kayitlar"][anahtar]
     indeks_kaydet(indeks)
 
     if csv_guncelle:
         master_csv_yaz(drive_gonder=drive_gonder)
 
-    return {"tamam": True, "anahtar": anahtar, "drive_tamam": drive_tamam, "yerel_klasor": str(yerel_kl)}
+    return {
+        "tamam": True,
+        "anahtar": anahtar,
+        "drive_tamam": drive_tamam,
+        "yerel_klasor": str(yerel_kl),
+        "drive_linkleri": yuklenen_linkler,
+    }
 
 
 def master_csv_yaz(drive_gonder: bool = False) -> Path:

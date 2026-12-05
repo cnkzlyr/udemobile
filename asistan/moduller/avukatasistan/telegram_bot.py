@@ -28,6 +28,35 @@ _DURDUR_OLAYI = threading.Event()
 _KUYRUK = {"uets": False, "denetim": False, "takvim": False}
 _KUYRUK_KILIT = threading.Lock()
 _UYAP_KILIT = threading.Lock()
+_OFFSET_DOSYASI = os.path.expanduser("~/.avukat_tg_offset")
+
+
+def _offset_kullanilabilir_mi():
+    tok = (CONFIG.get("TELEGRAM_BOT_TOKEN") or "").strip()
+    return len(tok) > 15 and tok != "tok"
+
+
+def _offset_oku():
+    if not _offset_kullanilabilir_mi():
+        return None
+    try:
+        if os.path.exists(_OFFSET_DOSYASI):
+            val = open(_OFFSET_DOSYASI, "r", encoding="utf-8").read().strip()
+            if val.isdigit():
+                return int(val)
+    except Exception:
+        pass
+    return None
+
+
+def _offset_kaydet(val):
+    if val is None or not _offset_kullanilabilir_mi():
+        return
+    try:
+        with open(_OFFSET_DOSYASI, "w", encoding="utf-8") as f:
+            f.write(str(int(val)))
+    except Exception:
+        pass
 
 
 def _bot_bilgisi():
@@ -97,11 +126,8 @@ def baslangic_hazirla():
             },
             timeout=6,
         )
-        r = requests.get(f"{base}/getUpdates", params={"timeout": 0}, timeout=8)
-        if r.status_code == 200:
-            res = r.json().get("result") or []
-            if res:
-                _OFFSET = res[-1]["update_id"] + 1
+        if _OFFSET is None:
+            _OFFSET = _offset_oku()
         _BASLADI = True
     except Exception:
         pass
@@ -116,6 +142,7 @@ def offset_guncelle(yeni_offset):
     if yeni_offset is not None:
         _OFFSET = max(_OFFSET or 0, yeni_offset)
         _BASLADI = True
+        _offset_kaydet(_OFFSET)
 
 
 def _durum_metni(son_uets: float = 0.0, son_denetim: float = 0.0) -> str:
@@ -371,27 +398,40 @@ def komutlari_bekle_ve_isle(sure_sn: int = 15, son_uets: float = 0.0, son_deneti
     try:
         r = requests.get(f"{base}/getUpdates", params=params, timeout=params["timeout"] + 8)
         if r.status_code != 200:
-            time.sleep(min(5, max(1, sure_sn)))
+            print(f"⚠️ Telegram getUpdates HTTP {r.status_code}: {r.text[:160]}")
+            time.sleep(2 if r.status_code == 409 else min(5, max(1, sure_sn)))
             return eylem
         for upd in r.json().get("result") or []:
             _OFFSET = upd["update_id"] + 1
             _BASLADI = True
-            cb = upd.get("callback_query")
-            if cb:
-                cid = str(((cb.get("message") or {}).get("chat") or {}).get("id") or cb.get("from", {}).get("id", ""))
-                if cid == chat_id:
-                    _buton_yanitla(cb.get("id", ""), "İşleniyor...")
-                    res = callback_isle(cb.get("data") or "")
-                    for k in eylem:
-                        eylem[k] = eylem[k] or res[k]
-                continue
-            msg = upd.get("message") or {}
-            if str((msg.get("chat") or {}).get("id", "")) != chat_id:
-                continue
-            res = mesaj_isle(msg.get("text") or "", son_uets=son_uets, son_denetim=son_denetim)
-            for k in eylem:
-                eylem[k] = eylem[k] or res[k]
-    except Exception:
+            _offset_kaydet(_OFFSET)
+            try:
+                cb = upd.get("callback_query")
+                if cb:
+                    cid = str(((cb.get("message") or {}).get("chat") or {}).get("id") or cb.get("from", {}).get("id", ""))
+                    if cid == chat_id:
+                        _buton_yanitla(cb.get("id", ""), "İşleniyor...")
+                        print(f"📲 Telegram buton: {cb.get('data') or ''}")
+                        res = callback_isle(cb.get("data") or "")
+                        for k in eylem:
+                            eylem[k] = eylem[k] or res[k]
+                    continue
+                msg = upd.get("message") or {}
+                if str((msg.get("chat") or {}).get("id", "")) != chat_id:
+                    continue
+                # İlk çalıştırmada offset dosyası yoksa 15 dk'dan eski birikmiş mesajları atla; tazeleri işle
+                if params.get("offset") is None and msg.get("date") and (time.time() - float(msg["date"]) > 900):
+                    continue
+                txt_in = msg.get("text") or ""
+                if txt_in:
+                    print(f"📲 Telegram komutu: {txt_in[:80]}")
+                res = mesaj_isle(txt_in, son_uets=son_uets, son_denetim=son_denetim)
+                for k in eylem:
+                    eylem[k] = eylem[k] or res[k]
+            except Exception as upd_err:
+                print(f"⚠️ Telegram mesaj işleme hatası: {upd_err}")
+    except Exception as poll_err:
+        print(f"⚠️ Telegram dinleme hatası: {poll_err}")
         time.sleep(min(5, max(1, sure_sn)))
     return eylem
 
@@ -422,15 +462,19 @@ def arka_plan_dinleyici_baslat(durum_fn=None, uyan_olayi=None):
         try:
             baslangic_hazirla()
             while not _DURDUR_OLAYI.is_set():
-                su, sd = (durum_fn() if durum_fn else (0.0, 0.0))
-                res = komutlari_bekle_ve_isle(sure_sn=15, son_uets=su, son_denetim=sd)
-                if any(res.values()):
-                    with _KUYRUK_KILIT:
-                        for k, v in res.items():
-                            if v:
-                                _KUYRUK[k] = True
-                    if uyan_olayi is not None:
-                        uyan_olayi.set()
+                try:
+                    su, sd = (durum_fn() if durum_fn else (0.0, 0.0))
+                    res = komutlari_bekle_ve_isle(sure_sn=15, son_uets=su, son_denetim=sd)
+                    if any(res.values()):
+                        with _KUYRUK_KILIT:
+                            for k, v in res.items():
+                                if v:
+                                    _KUYRUK[k] = True
+                        if uyan_olayi is not None:
+                            uyan_olayi.set()
+                except Exception as loop_err:
+                    print(f"⚠️ Telegram döngü hatası (yeniden deneniyor): {loop_err}")
+                    time.sleep(3)
         finally:
             _DINLEYICI_AKTIF = False
 

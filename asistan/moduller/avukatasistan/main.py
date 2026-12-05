@@ -323,6 +323,27 @@ def run_synchronization(csv_path=None, force=False):
         if isinstance(parent_res, (tuple, list)) and len(parent_res) > 1 and parent_res[1]:
             project_id = parent_res[1]
         
+        # Önce Google Drive'a arşivle ve doğrudan açılabilir PDF/EYP linklerini al
+        try:
+            import drive_arsiv
+            arsiv_kaydi = dict(item)
+            if client_tag:
+                arsiv_kaydi["client_tag"] = client_tag
+            if notion_url:
+                arsiv_kaydi["notion_url"] = notion_url
+            arsiv_res = drive_arsiv.tebligat_arsivle(
+                arsiv_kaydi,
+                eyp_path=item.get("eyp_path"),
+                drive_gonder=True,
+                csv_guncelle=False,
+            )
+            if isinstance(arsiv_res, dict) and arsiv_res.get("drive_linkleri"):
+                item["drive_linkleri"] = arsiv_res["drive_linkleri"]
+            else:
+                item["drive_linkleri"] = drive_arsiv.drive_linkleri_getir(barcode, item.get("uets_no", ""))
+        except Exception as e_drv:
+            print(f"   ⚠️ Drive arşivleme uyarısı: {e_drv}")
+
         # Tebligat Alt Görevini Oluştur/Güncelle
         sub_res = create_or_update_uets_subtask(item, project_id, parent_id, client_tag, notion_url, list_name=list_name, is_cmk=is_cmk, force=force)
         sub_id = sub_res[0] if sub_res else None
@@ -333,23 +354,23 @@ def run_synchronization(csv_path=None, force=False):
         except Exception:
             pass
 
-        try:
-            import drive_arsiv
-            arsiv_kaydi = dict(item)
-            if client_tag:
-                arsiv_kaydi["client_tag"] = client_tag
-            if notion_url:
-                arsiv_kaydi["notion_url"] = notion_url
-            if sub_id:
-                arsiv_kaydi["ticktick_id"] = sub_id
-            drive_arsiv.tebligat_arsivle(
-                arsiv_kaydi,
-                eyp_path=item.get("eyp_path"),
-                drive_gonder=True,
-                csv_guncelle=False,
-            )
-        except Exception as e_drv:
-            print(f"   ⚠️ Drive arşivleme uyarısı: {e_drv}")
+        if sub_id:
+            try:
+                import drive_arsiv
+                arsiv_son = dict(item)
+                if client_tag:
+                    arsiv_son["client_tag"] = client_tag
+                if notion_url:
+                    arsiv_son["notion_url"] = notion_url
+                arsiv_son["ticktick_id"] = sub_id
+                drive_arsiv.tebligat_arsivle(
+                    arsiv_son,
+                    eyp_path=item.get("eyp_path"),
+                    drive_gonder=False,
+                    csv_guncelle=False,
+                )
+            except Exception:
+                pass
         
         if sub_id:
             tt_link = f"https://ticktick.com/webapp/#p/{project_id}/tasks/{sub_id}"

@@ -24,7 +24,7 @@ import telegram_bot
 class _FakeResp:
     def __init__(self, status_code=200, data=None):
         self.status_code = status_code
-        self._data = data or {"status": "success"}
+        self._data = data or {"status": "success", "url": "https://drive.google.com/file/d/test123/view"}
 
     def json(self):
         return self._data
@@ -118,6 +118,17 @@ class DriveArsivTest(unittest.TestCase):
         bilgi = json.loads((kl / "bilgi.json").read_text(encoding="utf-8"))
         self.assertEqual(bilgi["barkod"], "5003329990001")
         self.assertEqual(bilgi["ticktick_id"], "tt-task-123")
+        self.assertIn("ekler/ustyazi.pdf", res1.get("drive_linkleri", {}))
+        self.assertIn("ekler/ustyazi.pdf", drive_arsiv.drive_linkleri_getir("5003329990001"))
+
+        import ticktick_sync
+        blok = ticktick_sync._format_drive_evrak_blok(res1["drive_linkleri"])
+        self.assertIn("Google Drive Evrakları", blok)
+        self.assertIn("https://drive.google.com/file/d/test123/view", blok)
+        temiz = ticktick_sync._tebligat_icerigini_temizle(
+            "🔖 KİMLİK · TEBLİGAT\n\n⚠️ **NOT:** EYP ekleri henüz indirilmedi.\n\n" + blok
+        )
+        self.assertNotIn("EYP ekleri henüz indirilmedi", temiz)
 
         # Drive'a 4 dosya + 1 master CSV yüklenmiş olmalı
         yuklenen_adlar = [c[2] for c in calls]

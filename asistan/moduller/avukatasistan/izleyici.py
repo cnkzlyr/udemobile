@@ -306,8 +306,12 @@ def main():
             if not args.uets_yok and simdi - son_uets >= args.uets_dk * 60:
                 son_uets = simdi
                 try:
-                    uets_turu(durum, args)
+                    sonuc = uets_turu(durum, args) or {}
                     son_basarili_uets = time.time()
+                    if durum.pop("tg_uets_istedi", False) and not sonuc.get("yeni"):
+                        telegram_bot.gonder(
+                            f"✅ UETS kontrolü tamamlandı: yeni tebligat yok, {sonuc.get('dogrulanan', 0)} görev doğrulandı."
+                        )
                 except Exception as e:
                     if _ag_sorunu(e):
                         print(f"📶 UETS turu bağlantı yüzünden yarıda kaldı; bağlantı gelince yeniden yapılacak: {e}")
@@ -353,6 +357,8 @@ def main():
                 son_denetim = simdi
                 try:
                     denetim_turu()
+                    if durum.pop("tg_denetim_istedi", False):
+                        telegram_bot.gonder("✅ TickTick & Notion tam denetimi tamamlandı.")
                 except Exception as e:
                     if _ag_sorunu(e):
                         print(f"📶 Denetim turu bağlantı sorunu yüzünden ertelendi (hiçbir görev değiştirilmedi): {e}")
@@ -376,8 +382,10 @@ def main():
                 if eylem.get("uets") or eylem.get("denetim") or eylem.get("takvim"):
                     if eylem.get("uets"):
                         son_uets = 0.0
+                        durum["tg_uets_istedi"] = True
                     if eylem.get("denetim"):
                         son_denetim = 0.0
+                        durum["tg_denetim_istedi"] = True
                     if eylem.get("takvim"):
                         durum["son_takvim"] = 0.0
                     break
